@@ -35,6 +35,8 @@ add_executable(
         include/integrators/runge_kutta.h++
         src/integrators/forest_ruth.cpp
         include/integrators/forest_ruth.h++
+        src/analysis/logger.cpp
+        include/analysis/logger.h++
 )
 
 # Lets sources include headers as "helpers/minimal.h++" or "procgen/plummer.h++"
