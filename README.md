@@ -2,9 +2,9 @@
 
 This repository holds the C++ implementation of the dissertation project *Comparative Reliability Performance of N-Body Simulation under Hamiltonian Framework Applying Barnes-Hut Trees*. It is the target of the transfer announced in the notebook prototype: every feature is first validated in Python and then ported here.
 
-The framework now covers the complete path from an experiment description to a finished figure. An experiment is written as a JSON file; the C++ program reads and checks it, builds the initial conditions, integrates the system, records every frame in a log table, writes that table to a CSV file and finally starts a Python script that draws the plots selected in the JSON file. The C++ side performs every numerical operation, and Python is used only to draw.
+The framework now covers the complete path from an experiment description to a finished plot. An experiment is written as a JSON file; the C++ program reads and checks it, builds the initial conditions, integrates the system, records every frame in a log, writes that table to a CSV file and finally starts a Python script that plots the data in the JSON file.
 
-This document explains how the framework is organised and how it is used. It deliberately contains no source code: the behaviour of each module is described in prose and in tables, and the headers in `include/` carry the complete Doxygen documentation of every function. The only literal text below consists of JSON experiment files and terminal commands, since these are what a user writes and types. Equation numbers, such as Eq. (19), refer to the numbering of the notebook.
+This README explains how the framework is organised and how it is used. It deliberately contains no source code: the behaviour of each module is described and tabularised, and the files carry the complete Doxygen documentation of every function. The only literal text below consists of JSON experiment files and terminal commands, since this is where experimentation happens. Equation numbers refer to the numbering of the notebook.
 
 ---
 
@@ -145,7 +145,7 @@ Headers use the extension `.h++` and are included relative to `include/` (for ex
 
 ### 3.1 Requirements
 
-- A C++23 compiler with `<format>` (a recent AppleClang from Xcode, GCC 13 or newer, or Clang 17 or newer; the logger already relies on `<format>`) and CMake 4.4 or newer (see `CMakeLists.txt`). No third-party C++ library is needed; JSON is handled by the framework's own `io/json` module.
+- A C++23 compiler with `<format>` (a recent AppleClang from Xcode, GCC 13 or newer, or Clang 17 or newer; the logger already relies on `<format>`) and CMake 4.3 or newer (see `CMakeLists.txt`). No third-party C++ library is needed; JSON is handled by the framework's own `io/json` module.
 - For the figures: Python 3.9 or newer with NumPy and Matplotlib 3.5 or newer. The simulation, the CSV file and the meta file are produced without Python; only the last step, the drawing, needs it.
 
 ### 3.2 With CMake
@@ -241,32 +241,25 @@ The printed plotter command can be copied and run by hand, for example after Mat
 ```
 experiments/my_experiment.json
         │
-        ▼
 pipeline::load_experiment ── parses the file, checks every block, fills in defaults,
         │                    derives dt and the frame layout
-        ▼
+        |
 pipeline::build_bodies, build_force ── initial conditions (re-seeded) and force routine
         │
-        ▼
 data_analysis::init_log ── preallocated log table, initial state as row 0
         │
-        ▼
 for every integrator of the schedule:
     data_analysis::log_segment ── marks the segment
     for every frame of the segment:
         registry run function (steps_per_frame steps)
         data_analysis::log_state ── one new row
         │
-        ▼
 summary and closure report ── printed
         │
-        ▼
 pipeline::save_results ── <stem>.csv, <stem>_segments.csv, <stem>_meta.json
         │
-        ▼
 pipeline::plot_results ── python3 scripts/plot_log.py <stem>_meta.json
         │
-        ▼
 figures: <stem>.png (and one file per panel if requested)
 ```
 
@@ -274,7 +267,7 @@ figures: <stem>.png (and one file per panel if requested)
 
 **Hot-swap schedules.** With a list of integrators, the frames are divided into equal segments, one per entry in the given order. Every segment advances the same system in place. Since every integrator leaves the displacements and velocities at the same instant (Section 17.2), the state handed from one integrator to the next is an ordinary phase-space point and the swap introduces no error. The start of every segment is recorded in the log and shaded on the conservation plots.
 
-**Separation of concerns.** The C++ side owns the simulation and the data: it checks the experiment, runs it, and writes the results together with a complete description of the run. The Python side owns only the drawing. The two communicate through files, not through a library binding, so either side can be used alone: the CSV table can be analysed in any tool, and the plotter can be run again on old results.
+**Separation of concerns.** The C++ side owns the simulation and the data: it checks the experiment, runs it, and writes the results together with a complete description of the run. The Python side owns only the plotting. The two communicate through files, not through a library binding, so either side can be used alone: the CSV table can be analysed in any tool, and the plotter can be run again on old results.
 
 ---
 
@@ -634,7 +627,7 @@ Declared in `include/helpers/soa.h++`; the principle is explained in Section 9.
 
 | Function | Effect |
 |---|---|
-| `axpy(y, k, x)` | $y_i \mathrel{+}= k\,x_i$, the update behind $r \mathrel{+}= h\,v$ and $v \mathrel{+}= h\,a$ |
+| `axpy(y, k, x)` | y+= x * a|
 | `scale(v, k)` | $v_i \mathrel{*}= k$ |
 | `fill(v, u)` | $v_i = u$ (with the zero vector, clears accelerations) |
 | `translate(v, u)` | $v_i \mathrel{+}= u$ (e.g. subtracting the centre of mass) |
@@ -723,7 +716,7 @@ Declared in `include/helpers/verificators.h++`. These functions measure how well
 | Function | Description |
 |---|---|
 | `t_abs(bodies)` | kinetic energy $T=\sum_i m_i\lvert v_i\rvert^2/2$ (Eq. (10)) |
-| `v_abs(bodies, G, e)` | softened potential energy $V=-G\sum_{i<j}m_im_j/\sqrt{\lvert r_{ij}\rvert^2+e^2}$ (Eq. (11)), $\mathcal{O}(N^2)$ |
+| `v_abs(bodies, G, e)` | softened potential energy|
 | `h_abs(V, T)` | Hamiltonian $H=T+V$ (Eq. (12)); the potential energy is the first argument |
 | `p_abs(bodies)`, `l_abs(bodies)` | total linear and angular momentum as vectors (Eqs. (13), (14)) |
 | `p_scale(bodies)`, `l_scale(bodies)` | characteristic sizes $\sum_i m_i\lvert v_i\rvert$ and $\sum_i m_i\lvert r_i\times v_i\rvert$ |

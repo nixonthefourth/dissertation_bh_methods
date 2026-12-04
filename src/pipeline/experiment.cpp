@@ -11,7 +11,7 @@ namespace pipeline {
 
     namespace {
 
-        // ── Schema checking ──────────────────────────────────────────────────────────────────────
+        // Schema checking
         // The same rules as the notebook's check_block: a block is a JSON object whose keys are either
         // required or optional; "_" keys are annotations; anything else is an error.
 
