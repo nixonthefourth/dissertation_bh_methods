@@ -70,7 +70,11 @@ build.ninja
 core
 core.*
 
-# ── Simulation output ──
+# ── Python ──
+__pycache__/
+*.pyc
+
+# ── Simulation output (uncomment to keep results out of version control) ──
 # output/
 # results/
 # *.csv

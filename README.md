@@ -2,32 +2,42 @@
 
 This repository holds the C++ implementation of the dissertation project *Comparative Reliability Performance of N-Body Simulation under Hamiltonian Framework Applying Barnes-Hut Trees*. It is the target of the transfer announced in the notebook prototype: every feature is first validated in Python and then ported here.
 
-This document describes every module of the port and serves as a guide to its use, with a short example for each function. Section 4 gives a complete program that touches every module; Sections 5 to 11 then treat the modules one at a time, from the vector type up to the Barnes-Hut octree, and Section 12 describes the six time integrators that advance a system with them. Equation numbers, such as Eq. (19), refer to the numbering of the notebook.
+The framework now covers the complete path from an experiment description to a finished figure. An experiment is written as a JSON file; the C++ program reads and checks it, builds the initial conditions, integrates the system, records every frame in a log table, writes that table to a CSV file and finally starts a Python script that draws the plots selected in the JSON file. The C++ side performs every numerical operation, and Python is used only to draw.
+
+This document explains how the framework is organised and how it is used. It deliberately contains no source code: the behaviour of each module is described in prose and in tables, and the headers in `include/` carry the complete Doxygen documentation of every function. The only literal text below consists of JSON experiment files and terminal commands, since these are what a user writes and types. Equation numbers, such as Eq. (19), refer to the numbering of the notebook.
 
 ---
 
 ## Contents
 
 1. [Status of the port](#1-status-of-the-port)
-2. [Folder layout](#2-folder-layout)
+2. [Folder layout and the role of every file](#2-folder-layout-and-the-role-of-every-file)
 3. [Building](#3-building)
-4. [Quick start](#4-quick-start)
-5. [Vectors: `Vec3`](#5-vectors-vec3)
-6. [Structure of Arrays: `soa` and `Object`](#6-structure-of-arrays-soa-and-object)
-7. [Shared helpers: `minimal`](#7-shared-helpers-minimal)
-8. [Initial conditions: `procgen`](#8-initial-conditions-procgen)
-9. [Conserved quantities: `verify`](#9-conserved-quantities-verify)
-10. [Force evaluation: direct summation](#10-force-evaluation-direct-summation)
-11. [Force evaluation: the Barnes-Hut octree](#11-force-evaluation-the-barnes-hut-octree)
-12. [Time integrators](#12-time-integrators)
-13. [Correspondence with the notebook](#13-correspondence-with-the-notebook)
-14. [Known limitations](#14-known-limitations)
+4. [Running experiments](#4-running-experiments)
+5. [The experiment pipeline](#5-the-experiment-pipeline)
+6. [JSON experiment format](#6-json-experiment-format)
+7. [Output files](#7-output-files)
+8. [The Python plotter](#8-the-python-plotter)
+9. [Structure of Arrays in this framework](#9-structure-of-arrays-in-this-framework)
+10. [Vectors: `Vec3`](#10-vectors-vec3)
+11. [Bulk operations and the system of bodies: `soa` and `Object`](#11-bulk-operations-and-the-system-of-bodies-soa-and-object)
+12. [Shared helpers: `minimal`](#12-shared-helpers-minimal)
+13. [Initial conditions: `procgen`](#13-initial-conditions-procgen)
+14. [Conserved quantities: `verify`](#14-conserved-quantities-verify)
+15. [Force evaluation: direct summation](#15-force-evaluation-direct-summation)
+16. [Force evaluation: the Barnes-Hut octree](#16-force-evaluation-the-barnes-hut-octree)
+17. [Time integrators and the registry](#17-time-integrators-and-the-registry)
+18. [The logger: `data_analysis`](#18-the-logger-data_analysis)
+19. [The JSON module: `json`](#19-the-json-module-json)
+20. [The pipeline modules: `pipeline`](#20-the-pipeline-modules-pipeline)
+21. [Correspondence with the notebook](#21-correspondence-with-the-notebook)
+22. [Known limitations](#22-known-limitations)
 
 ---
 
 ## 1. Status of the port
 
-| Component | Notebook | C++ | State |
+| Component | Notebook | C++ / Python | State |
 |---|---|---|---|
 | Vector and SoA helpers | `Body`, NumPy arrays | `Vec3`, `soa`, `Object` | ported |
 | Shared helpers | helper cell | `minimal` | ported |
@@ -36,55 +46,74 @@ This document describes every module of the port and serves as a guide to its us
 | Direct summation | `acc` | `physics::acc` | ported |
 | Barnes-Hut octree | `acc_bh` and the `_bh` functions | `physics::Nodes`, `physics::acc_bh` | ported |
 | Integrators | six `run_*` functions | `integrators` | ported |
-| Integrator registry and hot-swap driver | `integrator_registry`, `simulate_hot_swap` | | not yet ported |
-| JSON experiment pipeline | loader, logger, plotter, runtime | | not yet ported |
-
-`main.cpp` is still a placeholder; the modules above are compiled into the executable but are not yet driven by it.
+| Integrator registry and hot-swap driver | `integrator_registry`, `simulate_hot_swap` | `integrators::registry`, `pipeline::simulate` | ported |
+| Logger | `init_log`, `log_state`, … | `data_analysis` | ported |
+| JSON loader | `load_experiment`, `check_block`, `build_bodies`, `build_force` | `json`, `pipeline::load_experiment`, `pipeline::build_*` | ported |
+| Runtime | `run_experiment`, `run_experiments` | `pipeline::run_experiment`, the `main` program | ported |
+| Plotter | `plot_log`, `choose_bodies_plot`, `plot_defaults` | `scripts/plot_log.py` | ported (Python by design) |
+| Saving results | not implemented (in-memory log only) | CSV table, segments file, meta file | new |
 
 ### 1.1 Additions in this revision
 
-- **`procgen::init_random_sphere`**: the uniform random sphere with unequal masses of Experiment 3 (Section 8).
-- **`integrators::leapfrog_step`, `leapfrog_run`**: second-order Leapfrog in kick-drift-kick form (L2).
-- **`integrators::euler_step`, `euler_run`**: first-order Forward Euler (FE1).
-- **`integrators::rk2_step`, `rk2_run`**: second-order Runge-Kutta, explicit midpoint method (RK2).
-- **`integrators::rk4_step`, `rk4_run`**: classical fourth-order Runge-Kutta (RK4).
-- **`integrators::RKWorkspace`**: reusable scratch storage of the Runge-Kutta steps.
-- **`integrators::fr4_step`, `fr4_run`** and the coefficients **`integrators::forest_ruth`**: fourth-order Forest-Ruth (FR4).
-- **`integrators::Force`**: moved into its own header, `integrators/force.h++`, which every integrator includes.
-
-Together with the existing `vv_step`, `vv4_step` and `vv4_run` (VV4), all six integrators of the notebook are now available. They are described in Section 12.
+- **`io/json`**: a self-contained JSON reader and writer (no external library), used for the experiment files and for the meta file handed to Python (Section 19).
+- **`integrators/registry`**: the notebook's `integrator_registry`, a table of the six integrators under their keys `L2`, `FR4`, `VV4`, `FE1`, `RK2`, `RK4` (Section 17.6).
+- **`pipeline/experiment`**: the JSON loader with the notebook's strict schema checking, extended by an `output` block and by plotter settings (Sections 6 and 20).
+- **`pipeline/runtime`**: initial conditions and force routine from the experiment, the frame loop including hot-swap schedules, the printed summary, and the writing of the CSV and meta files (Sections 5 and 20).
+- **`pipeline/plotter`**: locating the Python interpreter and the plotter script, and starting the plotter on a finished run (Section 8).
+- **`main.cpp`**: a command-line program that runs one experiment, several experiments, or a whole folder of experiments (Section 4).
+- **`scripts/plot_log.py`**: the notebook's plotter as a stand-alone script, driven entirely by the experiment's `plots` block (Section 8).
+- **`experiments/`**: the four JSON experiments of the notebook, adapted to the new `output` block, plus a minimal example.
+- The logger (`analysis/logger`), already present in the previous revision, is now documented (Section 18).
 
 ---
 
-## 2. Folder layout
+## 2. Folder layout and the role of every file
 
 ```
 main/
 ├── CMakeLists.txt
-├── main.cpp
+├── main.cpp                    command-line entry point
+├── README.md                   this document
+├── experiments/                JSON experiment files
+│   ├── binary_quick.json
+│   ├── figure_eight.json
+│   ├── figure_eight_euler.json
+│   ├── hot_swap_random.json
+│   └── plummer_barnes_hut.json
+├── scripts/
+│   └── plot_log.py             Python plotter
+├── results/                    created by the program: CSV, meta and figure files
 ├── include/
 │   ├── helpers/        Vec3.h++  soa.h++  object.h++  minimal.h++  verificators.h++
 │   ├── procgen/        plummer.h++  virialise.h++
 │   ├── physics/        accelerations.h++  barnes_hut.h++
-│   └── integrators/    force.h++  leapfrog.h++  verlet4.h++  forest_ruth.h++  euler.h++  runge_kutta.h++
+│   ├── integrators/    force.h++  leapfrog.h++  verlet4.h++  forest_ruth.h++  euler.h++  runge_kutta.h++  registry.h++
+│   ├── analysis/       logger.h++
+│   ├── io/             json.h++
+│   └── pipeline/       experiment.h++  runtime.h++  plotter.h++
 └── src/
     ├── helpers/        minimal.cpp  verificators.cpp
     ├── procgen/        plummer.cpp  virialise.cpp
     ├── physics/        accelerations.cpp  barnes_hut.cpp
-    └── integrators/    leapfrog.cpp  verlet4.cpp  forest_ruth.cpp  euler.cpp  runge_kutta.cpp
+    ├── integrators/    leapfrog.cpp  verlet4.cpp  forest_ruth.cpp  euler.cpp  runge_kutta.cpp  registry.cpp
+    ├── analysis/       logger.cpp
+    ├── io/             json.cpp
+    └── pipeline/       experiment.cpp  runtime.cpp  plotter.cpp
 ```
 
-Headers use the extension `.h++` and are included relative to `include/` (for example `#include "physics/barnes_hut.h++"`). `Vec3.h++`, `soa.h++`, `object.h++` and `force.h++` are header-only; the remaining modules have a source file in `src/`.
+Headers use the extension `.h++` and are included relative to `include/` (for example `physics/barnes_hut.h++`). `Vec3.h++`, `soa.h++`, `object.h++` and `force.h++` are header-only; every other module has a source file in `src/` with the same path.
+
+### 2.1 C++ modules
 
 | Header | Namespace | Contents |
 |---|---|---|
-| `helpers/Vec3.h++` | global | `Vec3`, `dot`, `cross`, `norm_sq`, `norm` |
-| `helpers/soa.h++` | `soa` | SoA views, owning buffer and bulk operations |
-| `helpers/object.h++` | global | `Object`, the system of bodies |
-| `helpers/minimal.h++` | `minimal` | random numbers, copying, centre-of-mass frame, velocity set-up |
+| `helpers/Vec3.h++` | global | `Vec3`, the three-component vector, with `dot`, `cross`, `norm_sq`, `norm` |
+| `helpers/soa.h++` | `soa` | views of SoA vector data, an owning buffer, and bulk operations over all bodies |
+| `helpers/object.h++` | global | `Object`, the whole system of bodies in SoA form |
+| `helpers/minimal.h++` | `minimal` | shared random generator, copying of systems, centre-of-mass frame, orbital set-up |
 | `helpers/verificators.h++` | `verify` | energy, momentum and angular momentum, and their relative errors |
 | `procgen/plummer.h++` | `procgen` | Plummer sphere sampler and uniform random sphere |
-| `procgen/virialise.h++` | `procgen` | rescaling to a given virial ratio |
+| `procgen/virialise.h++` | `procgen` | rescaling of the velocities to a given virial ratio |
 | `physics/accelerations.h++` | `physics` | direct summation |
 | `physics/barnes_hut.h++` | `physics` | Barnes-Hut octree and its diagnostics |
 | `integrators/force.h++` | `integrators` | `Force`, the call form of a force routine |
@@ -93,294 +122,574 @@ Headers use the extension `.h++` and are included relative to `include/` (for ex
 | `integrators/forest_ruth.h++` | `integrators` | Forest-Ruth, 4th order (FR4) |
 | `integrators/euler.h++` | `integrators` | Forward Euler, 1st order (FE1) |
 | `integrators/runge_kutta.h++` | `integrators` | Runge-Kutta, 2nd and 4th order (RK2, RK4) |
+| `integrators/registry.h++` | `integrators` | the six integrators under their keys, with order and symplecticity |
+| `analysis/logger.h++` | `data_analysis` | the log table of a run, its accessors, summary and CSV export |
+| `io/json.h++` | `json` | JSON values, parser and writer |
+| `pipeline/experiment.h++` | `pipeline` | the checked description of an experiment and its loader |
+| `pipeline/runtime.h++` | `pipeline` | building, simulating, saving and plotting an experiment |
+| `pipeline/plotter.h++` | `pipeline` | project root, path resolution, Python interpreter and plotter call |
+
+### 2.2 Other files
+
+| File | Purpose |
+|---|---|
+| `main.cpp` | Parses the command line, expands folders into experiment files, runs each experiment through the pipeline and reports failures without stopping the remaining runs (Section 4). |
+| `CMakeLists.txt` | Builds the program `main`. It also records the project root (`NBODY_ROOT_DIR`) and the default Python interpreter (`NBODY_PYTHON`) as compile-time definitions (Section 3). |
+| `scripts/plot_log.py` | Reads a run's CSV and meta files and draws the selected panels (Section 8). It can also be run by hand. |
+| `experiments/*.json` | Experiment descriptions (Section 6.10 lists them). |
+| `results/` | Default destination of all output. It is created on the first run and can be deleted at any time. |
 
 ---
 
 ## 3. Building
 
-The project requires a C++23 compiler and CMake 4.4 or newer (see `CMakeLists.txt`). With CMake:
+### 3.1 Requirements
+
+- A C++23 compiler with `<format>` (a recent AppleClang from Xcode, GCC 13 or newer, or Clang 17 or newer; the logger already relies on `<format>`) and CMake 4.4 or newer (see `CMakeLists.txt`). No third-party C++ library is needed; JSON is handled by the framework's own `io/json` module.
+- For the figures: Python 3.9 or newer with NumPy and Matplotlib 3.5 or newer. The simulation, the CSV file and the meta file are produced without Python; only the last step, the drawing, needs it.
+
+### 3.2 With CMake
+
+From the folder that contains `CMakeLists.txt`:
 
 ```
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 ```
 
-The build type matters whenever run times are measured: a Debug build is considerably slower than an optimised (Release) one.
+The build type matters whenever run times are measured: a Debug build is considerably slower than an optimised (Release) one. The runtime printed by the program measures only the time spent inside the integrators.
 
-To compile a program of one's own against the framework without CMake, it suffices to add `include/` to the include path and to compile all source files in `src/` with it:
+### 3.3 In CLion
 
-```
-g++ -std=c++23 -O2 -Iinclude my_program.cpp src/*/*.cpp -o my_program
-```
+CLion builds the same target from `CMakeLists.txt`. To run an experiment from the IDE, open *Run › Edit Configurations* and enter the experiment as the program argument, for example `experiments/figure_eight.json`. No working directory needs to be set: CLion starts the program in its build folder, and the program looks up relative experiment paths in the project root when they are not found in the working directory (Section 4.3).
 
-(With GCC 11, `-std=c++23` is spelled `-std=c++2b`.) Within the CMake project, a new source file is added to the list in `add_executable`.
+### 3.4 Choosing the Python interpreter
+
+The program starts the plotter with the interpreter named by the first available of the following:
+
+1. the command-line option `--python`;
+2. the key `output.python` of the experiment file;
+3. the environment variable `NBODY_PYTHON`;
+4. the CMake cache variable `NBODY_PYTHON`, which defaults to `python3`.
+
+This matters on macOS in particular. An application started from the Dock, such as CLion, does not inherit the shell's `PATH`, so `python3` may resolve to the system interpreter in `/usr/bin`, which usually lacks Matplotlib. The most robust remedy is to configure the full path once, by adding `-DNBODY_PYTHON=/full/path/to/python3` to CLion's CMake options (*Settings › Build, Execution, Deployment › CMake*). The path of the interpreter that the notebook uses can be found by running `which python3` in the environment that runs the notebook.
+
+### 3.5 Without CMake
+
+A program can also be compiled directly by adding `include/` to the include path and compiling all source files in `src/`, together with `main.cpp`, using `-std=c++23` (`-std=c++2b` for older GCC releases). Without CMake, the definition `NBODY_ROOT_DIR` is absent, and the current working directory takes the place of the project root (Section 4.3). It can be supplied by hand with `-DNBODY_ROOT_DIR='"/path/to/main"'`.
 
 ---
 
-## 4. Quick start
+## 4. Running experiments
 
-The following program generates a Plummer sphere in virial equilibrium, compares the Barnes-Hut forces with direct summation, and integrates the cluster with the fourth-order Velocity Verlet scheme while measuring how well the conserved quantities are preserved.
+### 4.1 Typical commands
 
-```cpp
-#include <algorithm>
-#include <iostream>
+| Command | Effect |
+|---|---|
+| `./build/main experiments/figure_eight.json` | Runs one experiment; output goes where the file's `output` block says, otherwise to `results/figure_eight/` |
+| `./build/main experiments/figure_eight.json runs/f8.csv` | The same, with the CSV table written to `runs/f8.csv` (relative to the working directory); the figures go next to it |
+| `./build/main experiments/figure_eight.json runs/f8.csv --plots figures/` | As above, with the figures in `figures/` |
+| `./build/main experiments` | Runs every `.json` file in the folder, in alphabetical order |
+| `./build/main experiments/a.json experiments/b.json` | Runs several experiments in turn |
+| `./build/main experiments --no-plot` | Simulates and saves everything but does not start Python |
+| `./build/main experiments --check` | Only loads and checks the files; nothing is simulated |
+| `./build/main --list` | Lists the integrator keys with their order, symplecticity and cost |
 
-#include "helpers/minimal.h++"
-#include "helpers/object.h++"
-#include "helpers/verificators.h++"
-#include "procgen/plummer.h++"
-#include "procgen/virialise.h++"
-#include "physics/accelerations.h++"
-#include "physics/barnes_hut.h++"
-#include "integrators/verlet4.h++"
+### 4.2 Arguments and options
 
-int main() {
-    const double G = 1.0, M = 1.0, e = 0.05;      // Hénon units, softening 0.05
-    const std::size_t N = 1000;
+| Argument / option | Meaning |
+|---|---|
+| `<file>.json` | An experiment file. |
+| `<folder>` | Every `.json` file directly inside the folder, sorted by name. |
+| `<file>.csv` | Destination of the CSV table. Allowed only with a single experiment; overrides `output.csv`. |
+| `--csv <file>` | The same as giving `<file>.csv`. |
+| `--plots <dir>` | Folder for the figures; overrides `output.plot_dir`. Allowed only with a single experiment. |
+| `--no-plot` | Writes the CSV and meta files but does not start the plotter (overrides `plots.enabled`). |
+| `--show`, `--no-show` | Opens (or does not open) an interactive Matplotlib window after the figures are saved; overrides `plots.show`. The program waits until the window is closed. |
+| `--python <exe>` | Python interpreter for the plotter; overrides `output.python`. |
+| `--check` | Loads and validates every file, prints `ok` for each, and stops. |
+| `--list` | Prints the integrator registry. |
+| `-h`, `--help` | Prints the usage summary. |
 
-    // 1. Initial conditions: a Plummer sphere in virial equilibrium
-    const double a = procgen::plummer_scale_length(G, M);
-    Object bodies = procgen::init_plummer(N, G, M, a);
-    procgen::virialise(bodies, G, e);              // Q = T / |V| = 0.5
+**Exit status.** The program returns 0 if every experiment completed, 1 if at least one experiment failed (an invalid file, a missing file, or an error during the run), 2 for an invalid command line, and 3 if every experiment completed but at least one plotter call failed. A failing experiment does not stop the others; with several experiments a final line reports how many completed.
 
-    // 2. Forces by direct summation and by Barnes-Hut, compared body by body
-    soa::Vec3Array a_direct(N), a_tree(N);
-    physics::acc(G, bodies, e, a_direct.view());
-    physics::acc_bh(G, bodies, e, 0.5, a_tree.view());
+### 4.3 Where paths are resolved
 
-    const std::vector<double> err = physics::force_error(a_tree.view(), a_direct.view());
-    std::cout << "largest relative force error: " << *std::ranges::max_element(err) << '\n';
+Two rules keep the program's behaviour independent of the folder it is started from.
 
-    // 3. Integration: 100 steps of VV4 with the tree forces, on a copy of the initial conditions
-    Object run = minimal::copy_bodies(bodies);
-    const verify::ConservationState s0 = verify::conservation_state(run, G, e);
-    const double l_ref = verify::l_scale(run);
+- **Paths given on the command line** (the CSV destination and `--plots`) are relative to the current working directory, as for any command-line program. An **experiment path** given on the command line is first looked up in the working directory and, if it is not found there, in the project root. Hence `experiments/figure_eight.json` works both from a terminal in `main/` and from CLion's build folder.
+- **Paths written inside an experiment file** (`output.csv`, `output.plot_dir`, `output.plotter`) are relative to the **project root**, the folder that contains `CMakeLists.txt`. CMake records this folder at configure time, so `"results/x/x.csv"` always lands in `main/results/x/`. Absolute paths are used unchanged in both cases.
 
-    integrators::vv4_run(run, G, e, 1e-3, 100, physics::acc_bh_theta(0.5));
+### 4.4 What a run prints
 
-    const verify::ConservationState sn = verify::conservation_state(run, G, e);
-    std::cout << "H_rel = " << verify::h_rel(s0.H, sn.H)
-              << ", L_rel = " << verify::l_rel(s0.L, sn.L, l_ref) << '\n';
+For every experiment the program prints, in this order:
+
+1. a header with the name, the source file and the description;
+2. the parameters needed to reproduce the run: `N`, `G`, the softening, the force routine, the integrator schedule, `t_total` in simulation units and in the chosen unit, `n_steps`, `dt`, `n_frames` and `steps_per_frame`;
+3. the runtime spent inside the integrators;
+4. the conservation summary of the logger: `H_0`, `|P_0|`, `|L_0|`, the maximum relative errors of the energy, the linear momentum and the angular momentum, and the final relative energy error;
+5. the closure error of every body, if `report.closure` is set;
+6. the paths of the files written;
+7. the exact plotter command, followed by the paths of the figures saved by Python.
+
+The printed plotter command can be copied and run by hand, for example after Matplotlib has been installed, to produce the figures again without repeating the simulation.
+
+---
+
+## 5. The experiment pipeline
+
+```
+experiments/my_experiment.json
+        │
+        ▼
+pipeline::load_experiment ── parses the file, checks every block, fills in defaults,
+        │                    derives dt and the frame layout
+        ▼
+pipeline::build_bodies, build_force ── initial conditions (re-seeded) and force routine
+        │
+        ▼
+data_analysis::init_log ── preallocated log table, initial state as row 0
+        │
+        ▼
+for every integrator of the schedule:
+    data_analysis::log_segment ── marks the segment
+    for every frame of the segment:
+        registry run function (steps_per_frame steps)
+        data_analysis::log_state ── one new row
+        │
+        ▼
+summary and closure report ── printed
+        │
+        ▼
+pipeline::save_results ── <stem>.csv, <stem>_segments.csv, <stem>_meta.json
+        │
+        ▼
+pipeline::plot_results ── python3 scripts/plot_log.py <stem>_meta.json
+        │
+        ▼
+figures: <stem>.png (and one file per panel if requested)
+```
+
+**Frames and steps.** The run is divided into `n_frames` equal blocks of `steps_per_frame` timesteps, and one row is logged at the end of every block, so the log holds `n_frames + 1` rows including the initial state. The simulated time of a row is computed from the frame counter, as frame × `steps_per_frame` × `dt`, rather than accumulated, so no rounding error builds up in the time column.
+
+**Hot-swap schedules.** With a list of integrators, the frames are divided into equal segments, one per entry in the given order. Every segment advances the same system in place. Since every integrator leaves the displacements and velocities at the same instant (Section 17.2), the state handed from one integrator to the next is an ordinary phase-space point and the swap introduces no error. The start of every segment is recorded in the log and shaded on the conservation plots.
+
+**Separation of concerns.** The C++ side owns the simulation and the data: it checks the experiment, runs it, and writes the results together with a complete description of the run. The Python side owns only the drawing. The two communicate through files, not through a library binding, so either side can be used alone: the CSV table can be analysed in any tool, and the plotter can be run again on old results.
+
+---
+
+## 6. JSON experiment format
+
+### 6.1 Overview
+
+An experiment file is a JSON object with the following top-level blocks. Only `name`, `integrator`, `time` and `bodies` are required.
+
+```json
+{
+  "name": "Three-body figure-eight",
+  "description": "Validation of VV4 on a periodic orbit with a known exact answer.",
+  "seed": 256,
+  "G": 1.0,
+  "softening": 0.0,
+  "integrator": "VV4",
+  "force": {"method": "direct"},
+  "time": {"duration": 3, "unit": 6.32591398, "unit_name": "orbital periods", "n_steps": 30000, "n_frames": 1500},
+  "bodies": {"type": "explicit", "list": ["..."]},
+  "plots": {"orbit_3d": true, "orbit_2d": ["xy"], "h_rel": true, "p_rel": true, "l_rel": true},
+  "report": {"closure": true},
+  "output": {"csv": "results/figure_eight/figure_eight.csv"}
 }
 ```
 
-The total momentum of the initial conditions is zero up to rounding, because `init_plummer` returns the system in its centre-of-mass frame. Replacing `vv4_run` by any other `*_run` function of Section 12, or `physics::acc_bh_theta(0.5)` by direct summation, changes the integrator or the force routine without touching the rest of the program.
+### 6.2 General rules
+
+- **Standard JSON only.** The parser accepts RFC 8259 JSON: strings in double quotes, no trailing commas, no comments, and no `NaN` or `Infinity`. A syntax error is reported as `file:line:column` with a description, for example a comment or a trailing comma.
+- **Comments.** Since JSON has no comment syntax, every key that begins with an underscore (for example `"_comment"`) is ignored by the loader in every block, and such keys can be used freely to annotate a file.
+- **Strict keys.** Any other key that the loader does not recognise is rejected with an error that lists the allowed keys. A typing error such as `"orbit3d"` therefore stops the run instead of silently falling back on the default value.
+- **No duplicate keys.** A key that appears twice in the same object is an error, since the later value would otherwise silently override the earlier one.
+- **Whole numbers.** Counts (`n_steps`, `n_frames`, `N`, `seed`, `max_bodies`, `dpi`, body numbers) must be written without a decimal point: `3000` is accepted, while `3000.0` and `3e3` are rejected. This matches the notebook, which rejects a float for an integer parameter.
+- **Types are checked.** A boolean is not accepted where a number is expected, and the reverse; vectors must have exactly three numeric components.
+- **Everything is checked before anything is simulated.** A file that loads without error will run.
+
+### 6.3 Top-level keys
+
+| Key | Required | Default | Meaning |
+|---|---|---|---|
+| `name` | yes | – | Name of the experiment (printed and used in the plot title) |
+| `description` | no | `""` | Free-text description, printed under the name |
+| `seed` | no | `256` | Seed of the random generator (non-negative integer); matters only for randomised initial conditions |
+| `G` | no | `1.0` | Constant of gravitational attraction (> 0) |
+| `softening` | no | `0.0` | Plummer softening length `e` (≥ 0), used for the forces, for `H` and for virialisation |
+| `integrator` | yes | – | One integrator key (`"VV4"`), or a list of keys for a hot-swap schedule (`["L2", "RK2", "VV4"]`); a key may appear more than once |
+| `force` | no | `{"method": "direct"}` | Force routine (6.4) |
+| `time` | yes | – | Time discretisation (6.5) |
+| `bodies` | yes | – | Initial conditions (6.6) |
+| `plots` | no | all defaults | Plot selection and figure settings (6.7) |
+| `report` | no | `{}` | Extra printed checks (6.8) |
+| `output` | no | all defaults | Destinations of the results and the plotter set-up (6.9) |
+
+The integrator keys are `L2`, `FR4`, `VV4`, `FE1`, `RK2` and `RK4` (Section 17.1); keys are case-sensitive.
+
+### 6.4 `force`
+
+| `method` | Further keys | Meaning |
+|---|---|---|
+| `"direct"` (default) | – | Direct summation, `physics::acc` |
+| `"barnes_hut"` | `theta` (default `0.5`, ≥ 0) | Barnes-Hut octree, `physics::acc_bh`, with opening angle `theta` |
+
+`theta = 0` opens every cell and reproduces direct summation up to rounding; `0.5` to `1.0` is the usual range.
+
+### 6.5 `time`
+
+| Key | Required | Default | Meaning |
+|---|---|---|---|
+| `duration` | yes | – | Length of the run in units of `unit` (> 0) |
+| `unit` | no | `1.0` | The time unit in simulation units, e.g. the orbital period `6.32591398` or the Hénon crossing time `2.8284271247461903` |
+| `unit_name` | no | `"simulation time units"` | Name of the unit, used in the printout, the title and the time axes |
+| `n_steps` | yes | – | Total number of timesteps (positive integer) |
+| `n_frames` | yes | – | Number of logged frames after the initial state (positive integer) |
+
+The loader derives `t_total = duration × unit`, `dt = t_total / n_steps`, `steps_per_frame = n_steps / n_frames` and `frames_per_segment = n_frames / (number of integrators)`. Both divisions must be exact, and the file is rejected otherwise. This guarantees that the run ends exactly at `t_total` and that every integrator of a schedule covers the same simulated time with the same `dt`. The accuracy of a run is therefore controlled by `n_steps` alone, and the resolution of the record (and the size of the CSV file) by `n_frames` alone.
+
+### 6.6 `bodies`
+
+The key `type` selects one of three kinds of initial conditions; the remaining keys depend on it.
+
+**`"explicit"`: a list of bodies**
+
+| Key | Required | Default | Meaning |
+|---|---|---|---|
+| `list` | yes | – | At least two bodies, each an object `{"m": mass, "r": [x, y, z], "v": [vx, vy, vz]}` with `m > 0` |
+| `centre_of_mass_frame` | no | `false` | Shift displacements and velocities to the centre-of-mass frame, so that `P_0 = 0` and the system does not drift |
+
+**`"plummer"`: a Plummer sphere** (`procgen::init_plummer`, Experiment 2)
+
+| Key | Required | Default | Meaning |
+|---|---|---|---|
+| `N` | yes | – | Number of bodies (integer ≥ 2) |
+| `M` | no | `1.0` | Total mass (> 0) |
+| `a` | no | `null` | Plummer scale length (> 0); `null` uses `3πGM²/16`, which gives `E = −1/4` (Hénon units) |
+| `r_cut` | no | `10.0` | Radius cut-off in units of `a` |
+| `virialise` | no | `true` | Rescale the velocities to exact virial equilibrium `2T + V = 0`, using `softening` |
+
+**`"random_sphere"`: a uniform random sphere with unequal masses** (`procgen::init_random_sphere`, Experiment 3)
+
+| Key | Required | Default | Meaning |
+|---|---|---|---|
+| `N` | yes | – | Number of bodies (integer ≥ 2) |
+| `M` | no | `1.0` | Total mass (> 0) |
+| `R` | no | `1.2` | Radius of the sphere (`R = 6/5` gives `E ≈ −1/4` in equilibrium) |
+| `mass_spread` | no | `0.5` | Raw masses uniform in `[1 − spread, 1 + spread]` before normalisation to `M`; must lie in `[0, 1)` |
+| `q_virial` | no | `0.5` | Virial ratio `T/|V|`; `0.5` is equilibrium, smaller values make the system collapse |
+
+The shared random generator is re-seeded with `seed` immediately before the bodies are built, so a randomised experiment produces the same bodies on every run, whatever ran before it in the same program. Because the C++ generator (`std::mt19937_64`) differs from Python's `random`, the same seed gives statistically equivalent but not identical bodies in the notebook and here.
+
+### 6.7 `plots`
+
+The first group of keys selects what is drawn (the notebook's `plot_defaults`); the second controls the files.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `enabled` | `true` | `false` skips the plotter entirely (the CSV and meta files are still written) |
+| `orbit_3d` | `true` | Orbits in 3D |
+| `orbit_2d` | `["xy"]` | List of projection planes from `"xy"`, `"xz"`, `"yz"`; `true` is shorthand for `["xy"]`, and `false`, `null` or `[]` switches the 2D views off |
+| `h_rel` | `true` | Relative Hamiltonian drift |
+| `p_rel` | `true` | Relative linear momentum error |
+| `l_rel` | `true` | Relative angular momentum error |
+| `max_bodies` | `10` | Largest number of orbits drawn as lines |
+| `highlight` | `null` | Explicit list of body numbers to draw (counted from 1); overrides `max_bodies`. Numbers beyond `N` are rejected once the bodies are built |
+| `log_scale` | `true` | Logarithmic y-axis on the conservation panels |
+| `format` | `"png"` | File type of the figures: `"png"`, `"pdf"` or `"svg"` |
+| `dpi` | `150` | Resolution of PNG figures |
+| `separate` | `false` | Also save every panel as a figure of its own (e.g. for inclusion in a report) |
+| `show` | `false` | Open an interactive window after saving |
+| `title` | `null` | Figure title; `null` generates the notebook's title from the name, duration, steps, `dt`, scheme and force routine |
+| `width` | `16.0` | Width of the combined figure in inches |
+| `row_height` | `5.5` | Height of each row of panels in inches (also the height of a separate panel) |
+
+### 6.8 `report`
+
+| Key | Default | Meaning |
+|---|---|---|
+| `closure` | `false` | Print the closure error `|r(t_total) − r(0)|` of every body (meaningful for periodic orbits run for a whole number of periods, as in Experiment 1); the values are also stored in the meta file |
+
+### 6.9 `output`
+
+| Key | Default | Meaning |
+|---|---|---|
+| `csv` | `null` | Destination of the CSV table; must end in `.csv`. `null` means `results/<experiment file name>/<experiment file name>.csv` |
+| `plot_dir` | `null` | Folder for the figures; `null` means the folder of the CSV file, wherever that was set |
+| `python` | `null` | Python interpreter for the plotter; `null` falls back on `NBODY_PYTHON` (Section 3.4) |
+| `plotter` | `null` | Plotter script; `null` means `scripts/plot_log.py` |
+
+All four paths are relative to the project root (Section 4.3). The command-line arguments override `csv`, `plot_dir` and `python`.
+
+### 6.10 The example experiments
+
+| File | Bodies | Integrator | Force | Plots and output | C++ runtime |
+|---|---|---|---|---|---|
+| `binary_quick.json` | explicit, 2 | L2 | direct | the minimal file: only the required keys and one plot switch; default output folder | < 0.01 s |
+| `figure_eight.json` | explicit, 3 | VV4 | direct | all panels, closure report; explicit CSV path, figures beside it | ≈ 0.01 s |
+| `figure_eight_euler.json` | explicit, 3 | FE1 | direct | only the x-y projection and `H_rel`, narrower figure; no `output` block | < 0.01 s |
+| `plummer_barnes_hut.json` | Plummer, 64 | VV4 | Barnes-Hut, θ = 0.5 | 3D, x-y and x-z, all errors; 6 orbits; PDF, every panel also separately; data and figures in separate folders | ≈ 0.1 s |
+| `hot_swap_random.json` | random sphere, 20 | L2 → RK2 → FR4 → RK4 → VV4 → FE1 | Barnes-Hut, θ = 0.5 | 3D, x-y, all errors with shaded segments; 8 orbits; 200 dpi | ≈ 0.1 s |
+
+The runtimes are those of an optimised build. The same experiments take from under a second to about half a minute in the notebook. Running the figure-eight files through both implementations gives the same closure errors and maximum energy errors to the printed precision (the energy errors differ only at the level of rounding, about 10⁻¹⁴, because the pair forces are summed in a different order).
+
+### 6.11 Writing a new experiment
+
+1. Copy the example closest to what is needed into `experiments/` under a new name.
+2. Change `name` and `description`, and record the purpose of the run in `_comment` keys.
+3. Choose the `integrator` (or a schedule), the `force` and the `bodies`.
+4. Set `time`: choose a convenient `unit`, then `duration`, `n_steps` (accuracy) and `n_frames` (resolution of the record). Keep `n_steps` divisible by `n_frames`, and `n_frames` divisible by the number of integrators.
+5. Select the panels in `plots`, and choose the file format.
+6. Optionally set the destinations in `output`; otherwise the results go to `results/<file name>/`.
+7. Check the file with `./build/main experiments/<file>.json --check`, then run it without `--check`.
 
 ---
 
-## 5. Vectors: `Vec3`
+## 7. Output files
 
-Declared in `include/helpers/Vec3.h++`. `Vec3` is a plain aggregate of three `double` components `x`, `y` and `z`, used for single displacements, velocities and accelerations. Planar problems simply keep `z = 0`. Almost everything is `constexpr`.
+A run with the CSV destination `<dir>/<stem>.csv` writes three files into `<dir>`, all named after the CSV file:
+
+| File | Written by | Content |
+|---|---|---|
+| `<stem>.csv` | `data_analysis::log_to_csv` | The log table (7.1) |
+| `<stem>_segments.csv` | `data_analysis::log_to_csv` | One line per integrator segment, with the columns `row,t,label` |
+| `<stem>_meta.json` | `pipeline::save_results` | The run description read by the plotter (7.2) |
+
+and the plotter writes the figures into the plot folder (Section 8.4). Existing files are overwritten, and missing folders are created.
+
+### 7.1 The CSV table
+
+The first line is the header, followed by one line per logged frame (`n_frames + 1` lines, beginning with the initial state):
+
+| Column(s) | Content |
+|---|---|
+| `t` | Simulated time of the frame, in simulation units |
+| `H` | Absolute Hamiltonian `T + V` |
+| `P_abs`, `L_abs` | Norms of the total linear and angular momentum |
+| `H_rel`, `P_rel`, `L_rel` | Relative errors with respect to `t = 0` (Eq. (15)) |
+| `x_1`, `y_1`, `z_1`, …, `x_N`, `y_N`, `z_N` | Displacement of every body, numbered from 1 |
+
+Values are written in the shortest decimal form that reads back to exactly the same double, so no precision is lost between C++ and Python. The file loads directly with `pandas.read_csv`, with NumPy's `loadtxt` or `genfromtxt` (skipping or naming the header), or in any spreadsheet program. The conserved quantities are always evaluated with exact pair sums, also when the forces come from the tree, so runs with different force routines are judged on the true energy.
+
+### 7.2 The meta file
+
+The meta file is a JSON object that describes the run completely, so that the plotter needs no other input:
+
+| Key | Content |
+|---|---|
+| `experiment` | name, description, source file and seed |
+| `files` | the CSV file, the segments file and the plot folder, written relative to the meta file itself (e.g. `"."` or `"../plots"`), and the file-name stem of the figures |
+| `title` | the figure title |
+| `system` | `N`, `G`, softening and the kind of initial conditions |
+| `integrator` | the schedule of keys and their readable labels |
+| `force` | method, `theta` and a readable description |
+| `time` | all keys of the `time` block together with the derived `t_total`, `dt`, `steps_per_frame` and `frames_per_segment` |
+| `segments` | first row, start time and label of every integrator segment |
+| `summary` | runtime, `H_0`, `|P_0|`, `|L_0|`, the maximum relative errors, the final energy error and, if requested, the closure errors |
+| `plots` | the complete `plots` block with every default filled in |
+
+Because all paths inside are relative, a results folder can be moved, archived or copied to another machine and still be plotted there. The meta file is written even when plotting is disabled, so figures can be made later.
+
+---
+
+## 8. The Python plotter
+
+### 8.1 How it is started
+
+After the files of a run have been written, `pipeline::plot_results` starts the script `scripts/plot_log.py` as a separate process, passing the meta file as its only argument, and waits for it to finish. The C++ program never passes plot settings on the command line: the `plots` block of the experiment file, checked and completed by the loader and copied into the meta file, is the single source of every setting. Changing a figure therefore means editing the experiment file, never the C++ code.
+
+If the plotter cannot run (Python not found, Matplotlib missing, a script error), the simulation results are not lost: the CSV and meta files are already on disk, the exact command is printed, and the program finishes with exit status 3. An interpreter that cannot be found (exit code 127) produces a hint on how to name the right one.
+
+### 8.2 Precedence of the settings
+
+Each setting is taken from the first of the following that provides it: the command line of the C++ program (`--show`, `--no-show`, `--plots`), the command-line options of the script (8.5), the `plots` block in the meta file, and finally the script's defaults (`PLOT_DEFAULTS`, identical to those of the C++ loader and only relevant when a bare CSV file without meta file is plotted).
+
+### 8.3 The figure
+
+The combined figure has up to two rows, exactly as in the notebook:
+
+- **Orbit row:** the 3D view and any of the 2D projections. The start of each orbit is marked with a cross and the end with a dot; all views share the same cubic limits (10 % beyond the furthest drawn point), and the 2D views use an equal aspect ratio, so lengths along different axes are directly comparable.
+- **Conservation row:** `H_rel`, `P_rel` and `L_rel` against time in the experiment's `unit`. On logarithmic axes the exact zeros at `t = 0` are drawn at a floor of 10⁻¹⁸, and the axis begins one decade below the smallest non-zero value, so that the floor does not compress the error curve. For hot-swap schedules every integrator segment is shaded and labelled with its key.
+
+Each row is a Matplotlib sub-figure with its own number of columns, so any combination of panels is laid out without gaps. A row without selected panels is left out; if every panel is switched off, nothing is drawn.
+
+**Body selection.** If the system has more bodies than `max_bodies` and no `highlight` list is given, the `max_bodies` bodies that stay closest to the origin over the whole run are drawn, and the final positions of all bodies appear as grey dots. Escapers would otherwise stretch the axes and squash the rest of the system. The choice is deterministic, so the same run always produces the same figure.
+
+**Overlapping orbits.** With up to five drawn bodies the line widths decrease from the first body to the last, so that bodies sharing one curve, as in the figure-eight, remain visible as nested bands. Legends appear on the orbit panels when they have at most eleven entries.
+
+### 8.4 File names
+
+The combined figure is saved as `<plot folder>/<stem>.<format>`, where `<stem>` is the name of the CSV file. With `separate`, every panel is additionally saved as a narrower figure of its own, named `<stem>_orbit_3d`, `<stem>_orbit_xy`, `<stem>_orbit_xz`, `<stem>_orbit_yz`, `<stem>_h_rel`, `<stem>_p_rel` and `<stem>_l_rel` (only the selected ones), each with the title wrapped above it.
+
+### 8.5 Running the plotter by hand
+
+The script can be run on its own, for instance to re-draw old results in another format. Its argument is either a meta file or a CSV file; given a CSV file, it looks for `<stem>_meta.json` beside it and, failing that, for `<stem>_segments.csv`, and otherwise uses its defaults.
+
+```
+python3 scripts/plot_log.py results/figure_eight/figure_eight_meta.json
+python3 scripts/plot_log.py results/figure_eight/figure_eight.csv --format pdf --separate --out figures/
+```
+
+| Option | Meaning |
+|---|---|
+| `--out <dir>` | Folder for the figures (default: the plot folder named in the meta file, else the CSV file's folder) |
+| `--format png\|pdf\|svg` | File type |
+| `--dpi <n>` | Resolution of PNG figures |
+| `--separate`, `--no-separate` | Also save every panel separately |
+| `--show`, `--no-show` | Open an interactive window after saving |
+| `--title <text>` | Figure title |
+
+The script exits with status 0 on success, 1 if the run cannot be read, and 4 if Matplotlib is not installed for the interpreter that runs it (the message names that interpreter and how to install Matplotlib for it). Without `--show` it uses Matplotlib's non-interactive backend, so it also works on a machine without a display.
+
+### 8.6 Structure of the script
+
+The script mirrors the notebook's plotter. `Run` holds a loaded run: the column names, the table as a NumPy array, the number of bodies, the segments and the meta description; it offers single columns by name and the trajectories in the notebook's `(body, frame, coordinate)` layout. `load_run` builds a `Run` from a meta or CSV file. `choose_bodies` is the notebook's `choose_bodies_plot`. `Scene` computes everything the panels share (chosen bodies, colours, line widths, common limits, final positions) and draws the individual panels: the 3D view, a 2D projection, and a conservation panel. `plot_combined` arranges the panels into the two-row figure, and `plot_separate` produces one figure per panel. `main` reads the command line, merges the settings and saves the files.
+
+---
+
+## 9. Structure of Arrays in this framework
+
+### 9.1 The idea
+
+The notebook stores a system as a list of `Body` objects, each holding its own position, velocity and acceleration: an *Array of Structures* (AoS). In memory, the components of different bodies are interleaved, so a loop that only needs, say, the x-displacements of all bodies has to skip over everything else.
+
+The C++ port stores the same information as a *Structure of Arrays* (SoA): every component of every body is held in an array of its own. The system of bodies, `Object`, consists of ten arrays of equal length,
+
+| Arrays | Quantity |
+|---|---|
+| `dx`, `dy`, `dz` | displacement |
+| `vx`, `vy`, `vz` | velocity |
+| `ax`, `ay`, `az` | acceleration |
+| `mass` | mass |
+
+and **body `i` is the `i`-th entry of each of them**. There is no object that represents a single body; a body is an index.
+
+The benefit lies in the loops that dominate the cost of a simulation. The force routine streams through `dx`, `dy`, `dz` and `mass`; an integrator update such as $r \mathrel{+}= h\,v$ streams through one displacement array and the matching velocity array at a time. Contiguous arrays of doubles are read with full use of every cache line, and they are the layout that compilers vectorise most readily.
+
+### 9.2 Making SoA convenient: views
+
+Writing three loops by hand for every vector operation is error-prone (a stray `vy` in the `z` loop is easily overlooked). The namespace `soa` therefore provides *views*, which bundle the three arrays of one vector quantity without owning or copying them:
+
+- `soa::Vec3Span` is a mutable view of three arrays `x`, `y`, `z`. Reading entry `i` assembles body `i` as a `Vec3` (a copy), and `set`, `add` and `sub` write a `Vec3` back into the three arrays.
+- `soa::ConstVec3Span` is the read-only counterpart. A mutable view converts to it implicitly, so a function that only reads declares a read-only parameter.
+- `soa::Vec3Array` owns three arrays and hands out views of them; it is the scratch storage of the framework (the Runge-Kutta stages, the Barnes-Hut node centres, the force comparison buffers).
+
+`Object` returns views of its own arrays through `displacement()`, `velocity()` and `acceleration()`. Code can therefore work on three levels with the same data: one component of one body (`dx[i]`), one body as a vector (a view's entry `i`), or all bodies at once (a bulk operation on whole views).
+
+### 9.3 Bulk operations and `per_axis`
+
+Every bulk operation of `soa` (Section 11.1) is written once and handles the three axes internally. They are built on `per_axis`, which calls a given function object three times: first with the `x` arrays of all the views it is given, then with the `y` arrays, then with the `z` arrays. The function object itself deals with one axis only and therefore cannot mix components by mistake. New vector operations are written the same way.
+
+### 9.4 The invariant and the lifetime of views
+
+All ten arrays of an `Object` must always have the same length. This is why bodies are only added with `add` and the size is only changed with `resize` or `reserve`, which act on all ten arrays together, and why `is_consistent` exists for tests. Writing into the public arrays directly is allowed as long as their lengths are left unchanged. Views refer to the arrays without owning them, so a view taken before `add`, `resize` or `reserve` on the same container must not be used afterwards.
+
+### 9.5 SoA elsewhere in the framework
+
+The same principle is applied wherever many entities share the same fields:
+
+- **The Barnes-Hut octree** (`physics::Nodes`) stores all cells as parallel arrays (centre, centre of mass, half-size, mass, first child, first body), and nodes refer to each other by index rather than by pointer (Section 16.2).
+- **The Runge-Kutta workspace** holds the trial configuration as a second `Object` and the stage slopes as `Vec3Array` buffers (Section 17.5).
+- **JSON objects** (`json::Value`) keep their keys and their values in two parallel arrays, which preserves the order of the file and makes duplicate keys easy to detect (Section 19).
+
+### 9.6 Where the layout changes: the log table
+
+The log table of a run is the one place where the data is deliberately arranged by row rather than by quantity. A logged frame is a single row of `7 + 3N` values (time, conserved quantities, then `x_1, y_1, z_1, …`), and the table is one flat, row-major array of doubles. This matches the notebook's two-dimensional NumPy array and maps one-to-one onto a CSV file, in which a row is a line. When a frame is logged, the logger reads the system's SoA arrays and writes them into the row body by body; when the plotter reads the CSV file, NumPy reshapes the displacement columns into the `(body, frame, coordinate)` layout of the notebook. The SoA layout thus serves the computation, and the row layout serves the record.
+
+---
+
+## 10. Vectors: `Vec3`
+
+Declared in `include/helpers/Vec3.h++`. `Vec3` is a plain aggregate of three `double` components `x`, `y` and `z`, used for single displacements, velocities and accelerations. Planar problems simply keep `z = 0`. Almost every operation is `constexpr`, so vectors can also be computed at compile time.
 
 | Operation | Meaning |
 |---|---|
-| `Vec3()`, `Vec3(x, y, z)` | zero vector; vector with the given components |
-| `a + b`, `a - b`, `-a` | addition, subtraction, negation |
-| `a * k`, `k * a`, `a / k` | scalar multiplication and division |
-| `a += b`, `a -= b`, `a *= k`, `a /= k` | in-place forms |
-| `a == b` | exact component-wise comparison (intended for tests) |
+| default construction, construction from three numbers | zero vector; vector with the given components |
+| `+`, `-`, unary `-` | addition, subtraction, negation |
+| `*` and `/` with a scalar (scalar on either side for `*`) | scalar multiplication and division |
+| `+=`, `-=`, `*=`, `/=` | the in-place forms |
+| `==` | exact component-wise comparison (intended for tests) |
 | `dot(a, b)`, `cross(a, b)` | scalar and vector product (`np.dot`, `np.cross`) |
-| `norm_sq(a)`, `norm(a)` | squared length and length (`np.linalg.norm`) |
-| `std::cout << a` | prints `(x, y, z)` |
+| `norm_sq(a)`, `norm(a)` | squared length and length (`np.linalg.norm`); `norm_sq` avoids the square root when lengths are only compared |
+| stream output | prints `(x, y, z)` |
 
 Division by zero throws `std::invalid_argument` rather than producing infinities.
 
-```cpp
-#include "helpers/Vec3.h++"
-
-Vec3 r{1.0, 2.0, 2.0};
-const Vec3 v{0.0, 1.0, 0.0};
-
-const Vec3 sum  = r + v;          // (1, 3, 2)
-const Vec3 half = 0.5 * r;        // (0.5, 1, 1); r * 0.5 is equivalent
-r += v;                           // (1, 3, 2)
-r /= 2.0;                         // (0.5, 1.5, 1)
-
-const double d  = dot(r, v);      // 1.5
-const Vec3   c  = cross(r, v);    // (-1, 0, 0.5)
-const double l2 = norm_sq(r);     // 3.5, no square root: cheaper when only comparing lengths
-const double l  = norm(r);        // 1.87083
-
-std::cout << -r << '\n';          // (-0.5, -1.5, -1)
-
-constexpr Vec3 k = cross(Vec3{1, 0, 0}, Vec3{0, 1, 0});
-static_assert(k == Vec3{0, 0, 1});   // evaluated at compile time
-```
-
 ---
 
-## 6. Structure of Arrays: `soa` and `Object`
+## 11. Bulk operations and the system of bodies: `soa` and `Object`
 
-The notebook stores a list of `Body` objects, each with its own position, velocity and acceleration (an Array of Structures). The C++ port instead stores every component of every body in its own contiguous array (a Structure of Arrays), so that the force and integrator loops stream through memory. The namespace `soa` supplies the tools that make this layout as convenient to use as a list of `Vec3`, and `Object` uses them to hold a whole system.
+### 11.1 Views, buffers and bulk operations
 
-### 6.1 Views and buffers
-
-Declared in `include/helpers/soa.h++`.
+Declared in `include/helpers/soa.h++`; the principle is explained in Section 9.
 
 | Type | Description |
 |---|---|
-| `soa::Vec3Span` | Mutable view of three arrays `x`, `y`, `z` of equal length. `v[i]` reads body `i` as a `Vec3` (a copy); `v.set(i, u)`, `v.add(i, u)` and `v.sub(i, u)` write it. Converts implicitly to `ConstVec3Span`. |
-| `soa::ConstVec3Span` | Read-only counterpart; only `v[i]` and `size()`. |
-| `soa::Vec3Array` | Owning buffer of `n` vectors (three `std::vector<double>`). `view()` returns a `Vec3Span` (or a `ConstVec3Span` on a `const` buffer); `resize(n)` grows all three arrays together. |
-
-Views do not own memory and remain valid only as long as the underlying arrays are not resized.
-
-```cpp
-#include "helpers/soa.h++"
-
-soa::Vec3Array r(3);                  // three vectors, all zero
-soa::Vec3Span rs = r.view();
-
-rs.set(0, {1.0, 0.0, 0.0});
-rs.set(1, {0.0, 2.0, 0.0});
-rs.add(1, {0.0, 0.5, 0.0});           // r_1 += (0, 0.5, 0)
-const Vec3 r1 = rs[1];                // (0, 2.5, 0), a copy: write back with set, add or sub
-const std::size_t n = rs.size();      // 3
-
-// A view can also wrap arrays that are owned elsewhere
-std::vector<double> x{1, 2}, y{3, 4}, z{5, 6};
-soa::Vec3Span w(x, y, z);
-w.set(0, {0, 0, 0});                  // x[0] = y[0] = z[0] = 0
-```
-
-A `Vec3Array` must be sized before it is written to, either through the constructor `Vec3Array(n)` or through `resize(n)`. It is the intended type for scratch storage that is allocated once and reused at every step, such as the trial states of the Runge-Kutta steps (`integrators::RKWorkspace`, Section 12.4).
-
-### 6.2 Bulk operations and reductions
-
-Every operation below acts on all bodies at once and handles the three axes internally.
+| `soa::Vec3Span` | Mutable view of three arrays of equal length; entry `i` reads body `i`, `set`, `add`, `sub` write it; `size()` is the number of bodies |
+| `soa::ConstVec3Span` | Read-only view; entry `i` and `size()` only |
+| `soa::Vec3Array` | Owning buffer of `n` vectors; `view()` returns a mutable view (a read-only one on a `const` buffer); `resize(n)` resizes all three arrays together. It must be sized before it is written to |
 
 | Function | Effect |
 |---|---|
-| `axpy(y, k, x)` | $y_i \mathrel{+}= k\,x_i$ (the update behind $r \mathrel{+}= h\,v$ and $v \mathrel{+}= h\,a$) |
+| `axpy(y, k, x)` | $y_i \mathrel{+}= k\,x_i$, the update behind $r \mathrel{+}= h\,v$ and $v \mathrel{+}= h\,a$ |
 | `scale(v, k)` | $v_i \mathrel{*}= k$ |
-| `fill(v, u)` | $v_i = u$ (e.g. `fill(a, {})` for zero) |
-| `translate(v, u)` | $v_i \mathrel{+}= u$ (e.g. `translate(r, -r_cm)`) |
+| `fill(v, u)` | $v_i = u$ (with the zero vector, clears accelerations) |
+| `translate(v, u)` | $v_i \mathrel{+}= u$ (e.g. subtracting the centre of mass) |
 | `copy(src, dst)` | $dst_i = src_i$ |
 | `sum(v)` | $\sum_i v_i$ |
-| `weighted_sum(v, w)` | $\sum_i w_i v_i$ (total momentum with $w=m$) |
-| `weighted_norm_sq(v, w)` | $\sum_i w_i \lvert v_i\rvert^2$ (twice the kinetic energy with $w=m$) |
-| `weighted_cross_sum(a, b, w)` | $\sum_i w_i\,(a_i\times b_i)$ (angular momentum with $w=m$, $a=r$, $b=v$) |
-| `per_axis(f, spans...)` | Calls `f` three times: with the `x` arrays of all spans, then the `y` arrays, then the `z` arrays. |
+| `weighted_sum(v, w)` | $\sum_i w_i v_i$ (total momentum with $w = m$) |
+| `weighted_norm_sq(v, w)` | $\sum_i w_i \lvert v_i\rvert^2$ (twice the kinetic energy with $w = m$) |
+| `weighted_cross_sum(a, b, w)` | $\sum_i w_i\,(a_i\times b_i)$ (angular momentum with $w = m$, $a = r$, $b = v$) |
+| `per_axis(f, views...)` | calls `f` with the `x` arrays of all views, then the `y` arrays, then the `z` arrays; `f` may take its arguments as mutable or read-only spans of doubles |
 
-```cpp
-soa::Vec3Array r(3), v(3);
-soa::fill(v.view(), {0.0, 1.0, 0.0});         // every v_i = (0, 1, 0)
+The operations that take two views assert that their sizes match.
 
-const double h = 0.1;
-soa::axpy(r.view(), h, v.view());             // r += h v
-soa::scale(v.view(), 2.0);                    // v *= 2
-soa::translate(r.view(), {-1.0, 0.0, 0.0});   // r -= (1, 0, 0)
+### 11.2 `Object`
 
-soa::Vec3Array backup(3);
-soa::copy(r.view(), backup.view());           // backup = r
-
-const std::vector<double> m{1.0, 2.0, 3.0};
-const Vec3   P  = soa::weighted_sum(v.view(), m);                   // total momentum
-const double T2 = soa::weighted_norm_sq(v.view(), m);               // 2 T
-const Vec3   L  = soa::weighted_cross_sum(r.view(), v.view(), m);   // total angular momentum
-```
-
-`per_axis` is the building block for operations that are not provided. The function object deals with one axis only and therefore cannot mix components by mistake (for example a stray `vy` in the `z` loop):
-
-```cpp
-// r -= h v, written by hand
-soa::per_axis([h](std::span<double> rc, std::span<const double> vc) {
-    for (std::size_t i = 0; i < rc.size(); ++i) {
-        rc[i] -= h * vc[i];
-    }
-}, r.view(), v.view());
-```
-
-The function object may take its parameters as `std::span<double>` or `std::span<const double>`; a mutable span converts to a read-only one, so declaring an input as `const` documents that it is not modified.
-
-### 6.3 The system of bodies: `Object`
-
-Declared in `include/helpers/object.h++`. One `Object` holds all bodies of a simulation in ten arrays of equal length: `dx, dy, dz` (displacement), `vx, vy, vz` (velocity), `ax, ay, az` (acceleration) and `mass`. Body `i` is the `i`-th entry of each array.
+Declared in `include/helpers/object.h++`.
 
 | Member | Description |
 |---|---|
-| `Object()`, `Object(n)` | empty system; empty system with memory reserved for `n` bodies |
-| `add(m, r, v)` | appends one body; its acceleration starts at zero (the notebook's `Body(m, r, v)`) |
+| default construction; construction with `n` | empty system; empty system with memory reserved for `n` bodies |
+| `add(m, r, v)` | appends one body with mass `m`, displacement `r` and velocity `v`; its acceleration starts at zero (the notebook's `Body(m, r, v)`) |
 | `size()`, `empty()` | number of bodies; whether there are none |
-| `reserve(n)`, `resize(n)` | act on all ten arrays together; new bodies from `resize` are zero, mass included |
-| `displacement()`, `velocity()`, `acceleration()` | `Vec3Span` views, or `ConstVec3Span` views on a `const Object` |
+| `reserve(n)`, `resize(n)` | act on all ten arrays together; bodies created by `resize` are zero, mass included |
+| `displacement()`, `velocity()`, `acceleration()` | mutable views, or read-only views on a `const Object` |
 | `total_mass()` | $\sum_i m_i$ |
-| `is_consistent()` | whether all ten arrays have the same length (the SoA invariant) |
-
-```cpp
-#include "helpers/object.h++"
-
-Object sys(2);                                      // memory for two bodies
-sys.add(1.0, {-0.5, 0.0, 0.0}, {0.0, -0.5, 0.0});   // mass, displacement, velocity
-sys.add(1.0, { 0.5, 0.0, 0.0}, {0.0,  0.5, 0.0});
-
-sys.size();                                         // 2
-sys.total_mass();                                   // 2
-
-// Three equivalent levels of access
-sys.dx[0] += 0.1;                                   // one component of one body
-const Vec3 r0 = sys.displacement()[0];              // one body as a Vec3: (-0.4, 0, 0)
-sys.velocity().set(1, {0.0, 0.6, 0.0});             // write one body
-soa::axpy(sys.displacement(), 0.01, sys.velocity()); // all bodies: r += h v
-
-// A const Object gives read-only views
-const Object& c = sys;
-soa::ConstVec3Span a = c.acceleration();
-```
-
-Bodies should only be added with `add` and the size only changed with `resize`, so that the ten arrays cannot fall out of step; views taken before either call are invalidated by it. Writing directly into the public arrays is permitted as long as their lengths are left unchanged.
+| `is_consistent()` | whether all ten arrays have the same length |
+| `dx` … `az`, `mass` | the ten public arrays |
 
 ---
 
-## 7. Shared helpers: `minimal`
+## 12. Shared helpers: `minimal`
 
 Declared in `include/helpers/minimal.h++` (port of the notebook's helper cell).
 
-### 7.1 Random numbers
+### 12.1 Random numbers
 
-All randomness in the framework is drawn from a single generator, `minimal::rng()`, a `std::mt19937_64` seeded with `minimal::default_seed` (256, as in the notebook). Every run of a program therefore produces the same initial conditions, which is what the comparisons between integrators require.
+All randomness in the framework is drawn from one generator, a `std::mt19937_64` seeded with `minimal::default_seed` (256, as in the notebook). Every run of a program therefore produces the same initial conditions, which the comparisons between integrators require.
 
 | Function | Description |
 |---|---|
-| `rng()` | reference to the shared generator, for use with any `<random>` distribution |
+| `rng()` | the shared generator, usable with any distribution of `<random>` |
 | `set_seed(seed)` | re-seeds the shared generator |
 | `random_uniform()` | uniform number in $[0, 1)$ (`rnd.random()`) |
-| `random_direction()` | unit vector uniformly distributed over the sphere |
+| `random_direction()` | unit vector distributed uniformly over the sphere |
 
-```cpp
-#include "helpers/minimal.h++"
+Because the generator is shared, the order of the draws matters: generating a second system, or drawing a number in between, changes every later number. Calling `set_seed` immediately before a generator restores reproducibility; the pipeline does exactly this with the experiment's `seed` before building the bodies.
 
-minimal::set_seed(minimal::default_seed);     // restart the sequence (or any other seed)
-const double u = minimal::random_uniform();   // in [0, 1)
-const Vec3 n = minimal::random_direction();   // norm(n) == 1
-
-// Any other distribution can draw from the same generator
-std::normal_distribution<double> gauss(0.0, 1.0);
-const double g = gauss(minimal::rng());
-```
-
-Because the generator is shared, the order of the draws matters: generating a second system, or calling `random_uniform` in between, changes all subsequent numbers. Calling `set_seed` immediately before a generator restores reproducibility.
-
-### 7.2 Systems and frames
+### 12.2 Systems and frames
 
 | Function | Description |
 |---|---|
 | `copy_bodies(bodies)` | independent copy with the accelerations reset to zero, so that every run starts from identical conditions |
-| `to_com_frame(bodies, M = sum of masses)` | subtracts the centre-of-mass displacement and velocity in place, so that the system does not drift; throws if the total mass is zero |
+| `to_com_frame(bodies, M)` | subtracts the centre-of-mass displacement and velocity in place, using the sum of the masses unless a total mass `M` is given; throws if the total mass is zero |
 | `euclidean_distance(bodies, i, j)` | $\lvert r_i - r_j\rvert$ |
 
-```cpp
-Object start = procgen::init_plummer(500, G, M, a);
-Object run_a = minimal::copy_bodies(start);   // each run gets its own copy
-Object run_b = minimal::copy_bodies(start);
-
-minimal::to_com_frame(run_a);                 // P = 0 and centre of mass at the origin
-minimal::to_com_frame(run_b, 1.0);            // with the nominal total mass instead of the sum
-```
-
-### 7.3 Setting up orbits
-
-These three functions build an initial velocity for a body orbiting another one.
+### 12.3 Setting up orbits
 
 | Function | Description |
 |---|---|
@@ -388,67 +697,26 @@ These three functions build an initial velocity for a body orbiting another one.
 | `get_perpendicular(v)` | a vector perpendicular to `v` (not normalised): $(-v_y, v_x, 0)$, or $(0, 1, 0)$ if `v` lies on the $z$ axis |
 | `vel_direction(bodies, i, j, v)` | velocity of magnitude `v` perpendicular to $r_j - r_i$ |
 
-```cpp
-const double G = 1.0;
-Object pair;
-pair.add(1.0,  {0.0, 0.0, 0.0}, {});          // central body
-pair.add(1e-3, {1.0, 0.0, 0.0}, {});          // satellite, at rest for now
-
-const double d = minimal::euclidean_distance(pair, 0, 1);   // 1
-const double v = minimal::vel_init(pair, 0, G, d);          // random, below sqrt(G m_0 / d) = 1
-pair.velocity().set(1, minimal::vel_direction(pair, 0, 1, v));   // tangential velocity
-
-minimal::to_com_frame(pair);                  // remove the net drift of the pair
-```
+Used together, they give a satellite a tangential velocity about a central body: the distance from `euclidean_distance`, a speed from `vel_init`, a direction from `vel_direction`, followed by `to_com_frame` to remove the net drift.
 
 ---
 
-## 8. Initial conditions: `procgen`
+## 13. Initial conditions: `procgen`
 
 Declared in `include/procgen/plummer.h++` and `include/procgen/virialise.h++`.
 
 | Function | Description |
 |---|---|
 | `plummer_scale_length(G, M)` | $a = 3\pi G M^2/16$, which gives the total energy $E=-1/4$ (Hénon units); about 0.589 for $G=M=1$ |
-| `init_plummer(N, G, M, a, r_cut = 10)` | $N$ bodies of mass $M/N$ sampled from the Plummer sphere (Aarseth, Hénon & Wielen, 1974; Eqs. (21) to (27)), returned in the centre-of-mass frame. Bodies beyond `r_cut` $\cdot\,a$ are redrawn. Throws `std::invalid_argument` if `N` is zero or `a`, `r_cut` are not positive. |
-| `init_random_sphere(N, G, M, R, e, delta, q_vir)` | $N$ bodies with unequal masses, distributed uniformly inside a sphere of radius $R$ (the initial conditions of Experiment 3). The raw masses are uniform in $[1-\delta, 1+\delta]$ and normalised so that $\sum_i m_i = M$ exactly; radii follow $r = R\,X^{1/3}$ (uniform in volume), and the directions of displacement and velocity are isotropic. The system is moved to the centre-of-mass frame and virialised to `q_vir` with the softening `e`. Throws `std::invalid_argument` if `N` is zero, `M` or `R` is not positive, or `delta` lies outside $[0, 1)$. |
+| `init_plummer(N, G, M, a, r_cut = 10)` | $N$ bodies of mass $M/N$ sampled from the Plummer sphere (Aarseth, Hénon & Wielen, 1974; Eqs. (21) to (27)), returned in the centre-of-mass frame. Bodies beyond `r_cut` × `a` are redrawn. Throws `std::invalid_argument` if `N` is zero or `a`, `r_cut` are not positive. |
+| `init_random_sphere(N, G, M, R, e, delta, q_vir)` | $N$ bodies with unequal masses, distributed uniformly inside a sphere of radius $R$ (Experiment 3). Raw masses are uniform in $[1-\delta, 1+\delta]$ and normalised so that $\sum_i m_i = M$ exactly; radii follow $r = R\,X^{1/3}$ (uniform in volume); directions of displacement and velocity are isotropic. The system is moved to the centre-of-mass frame and virialised to `q_vir` with the softening `e`. Throws if `N` is zero, `M` or `R` is not positive, or `delta` lies outside $[0, 1)$. |
 | `virialise(bodies, G, e, q_vir = 0.5)` | rescales all velocities so that $T/\lvert V\rvert$ equals `q_vir` exactly; $0.5$ is virial equilibrium, smaller values give a collapsing system. Throws if the kinetic energy is zero. |
 
-```cpp
-#include "procgen/plummer.h++"
-#include "procgen/virialise.h++"
-
-const double G = 1.0, M = 1.0, e = 0.05;
-const double a = procgen::plummer_scale_length(G, M);         // 0.589049
-
-Object cluster = procgen::init_plummer(500, G, M, a);         // default cut-off 10 a
-Object compact = procgen::init_plummer(500, G, M, a, 3.0);    // no body beyond 3 a
-
-procgen::virialise(cluster, G, e);          // T / |V| = 0.5: equilibrium
-procgen::virialise(compact, G, e, 0.25);    // T / |V| = 0.25: cold, collapses
-```
-
-The uniform random sphere is generated in one call, already virialised:
-
-```cpp
-const double R = 1.2;                       // R = 6/5 gives E = -1/4 in virial equilibrium
-const double delta = 0.5;                   // raw masses uniform in [0.5, 1.5] before normalisation
-
-minimal::set_seed(minimal::default_seed);   // the same system on every run
-Object sphere = procgen::init_random_sphere(20, G, M, R, e, delta, 0.5);
-
-sphere.total_mass();                        // M, up to rounding
-verify::p_abs(sphere);                      // zero up to rounding: centre-of-mass frame
-verify::t_abs(sphere) / std::abs(verify::v_abs(sphere, G, e));    // 0.5, exactly the requested q_vir
-```
-
-`delta = 0` gives equal masses. The softening `e` enters only through the potential energy of the virial rescaling, and should therefore be the one used later by the force routine. After the shift to the centre-of-mass frame a few bodies may lie slightly outside the radius $R$.
-
-Sampling only meets the virial ratio on average; `virialise` removes the sampling noise. It should be given the same softening as the force routine, since $V$ depends on it. Because it scales the velocities uniformly, it preserves the zero total momentum established by `init_plummer` and `init_random_sphere`.
+Sampling meets the virial ratio only on average; `virialise` removes the sampling noise. It should be given the same softening as the force routine, since $V$ depends on it, and because it scales the velocities uniformly, it preserves a zero total momentum. With `delta = 0` the random sphere has equal masses. After the shift to the centre-of-mass frame a few bodies may lie slightly outside the radius $R$. Both samplers draw their random numbers in the same order as the notebook.
 
 ---
 
-## 9. Conserved quantities: `verify`
+## 14. Conserved quantities: `verify`
 
 Declared in `include/helpers/verificators.h++`. These functions measure how well a run conserves the Hamiltonian, the linear momentum and the angular momentum. They always use exact pair sums, also when the forces come from the Barnes-Hut tree.
 
@@ -456,86 +724,41 @@ Declared in `include/helpers/verificators.h++`. These functions measure how well
 |---|---|
 | `t_abs(bodies)` | kinetic energy $T=\sum_i m_i\lvert v_i\rvert^2/2$ (Eq. (10)) |
 | `v_abs(bodies, G, e)` | softened potential energy $V=-G\sum_{i<j}m_im_j/\sqrt{\lvert r_{ij}\rvert^2+e^2}$ (Eq. (11)), $\mathcal{O}(N^2)$ |
-| `h_abs(V, T)` | Hamiltonian $H=T+V$ (Eq. (12)); note the order of the arguments |
-| `p_abs(bodies)`, `l_abs(bodies)` | total linear and angular momentum, as `Vec3` (Eqs. (13), (14)) |
+| `h_abs(V, T)` | Hamiltonian $H=T+V$ (Eq. (12)); the potential energy is the first argument |
+| `p_abs(bodies)`, `l_abs(bodies)` | total linear and angular momentum as vectors (Eqs. (13), (14)) |
 | `p_scale(bodies)`, `l_scale(bodies)` | characteristic sizes $\sum_i m_i\lvert v_i\rvert$ and $\sum_i m_i\lvert r_i\times v_i\rvert$ |
 | `h_rel(H_0, H_n)` | relative energy error $\lvert H_n-H_0\rvert/\lvert H_0\rvert$ (Eq. (15)) |
 | `vec_rel(X_0, X_n, scale)` | relative error of a conserved vector, $\lvert X_n-X_0\rvert/\lvert X_0\rvert$, with `scale` in place of $\lvert X_0\rvert$ when $\lvert X_0\rvert<10^{-12}\,$`scale` |
 | `p_rel`, `l_rel` | `vec_rel` under the names used for $P$ and $L$ |
-| `conservation_state(bodies, G, e)` | `ConservationState{H, P, L}` in one call |
+| `conservation_state(bodies, G, e)` | the structure `ConservationState` with `H`, `P` and `L` in one call |
 
-The softening `e` must be the one used by the force routine; otherwise $H$ is not the quantity that the integrator actually conserves.
-
-```cpp
-#include "helpers/verificators.h++"
-
-// Individual quantities
-const double T = verify::t_abs(bodies);
-const double V = verify::v_abs(bodies, G, e);
-const double H = verify::h_abs(V, T);
-const Vec3   P = verify::p_abs(bodies);
-const Vec3   L = verify::l_abs(bodies);
-
-// Monitoring a run: snapshot at t = 0, reference scales, snapshot later
-const verify::ConservationState s0 = verify::conservation_state(bodies, G, e);
-const double p_ref = verify::p_scale(bodies);
-const double l_ref = verify::l_scale(bodies);
-
-/* ... advance the system ... */
-
-const verify::ConservationState sn = verify::conservation_state(bodies, G, e);
-const double H_rel = verify::h_rel(s0.H, sn.H);
-const double P_rel = verify::p_rel(s0.P, sn.P, p_ref);
-const double L_rel = verify::l_rel(s0.L, sn.L, l_ref);
-```
-
-The scales matter for systems in their centre-of-mass frame. There $P_0$ is zero up to rounding, and dividing by $\lvert P_0\rvert$ would turn rounding noise into an arbitrarily large "relative" error; `vec_rel` detects this case and divides by the characteristic momentum instead. The scales should be taken at $t=0$ and kept fixed for the whole run.
+The softening must be the one used by the force routine, otherwise $H$ is not the quantity that the integrator actually conserves. The scales matter for systems in their centre-of-mass frame: there $P_0$ is zero up to rounding, and dividing by $\lvert P_0\rvert$ would turn rounding noise into an arbitrarily large relative error, so `vec_rel` divides by the characteristic momentum instead. The scales are taken at $t=0$ and kept fixed for the whole run; the logger does this automatically.
 
 ---
 
-## 10. Force evaluation: direct summation
+## 15. Force evaluation: direct summation
 
 Declared in `include/physics/accelerations.h++`.
 
 | Function | Description |
 |---|---|
-| `acc(G, const Object& bodies, e, soa::Vec3Span out)` | Writes $a_i=-G\sum_{j\neq i}m_j\,r_{ij}/(\lvert r_{ij}\rvert^2+e^2)^{3/2}$ (Eq. (4)) into `out`, which must have one entry per body and must not alias the displacements or masses. Throws `std::invalid_argument` on a size mismatch. |
-| `acc(G, Object& bodies, e)` | Writes the accelerations into the system's own `ax`, `ay`, `az`. |
+| `acc(G, r, m, e, out)` | The SoA kernel: accelerations of the displacements `r` (a read-only view) with masses `m`, written into `out`. It needs no `Object`, so it can evaluate any set of positions held in a scratch buffer. |
+| `acc(G, bodies, e, out)` | The same for a system, into a separate output view; the system is not modified. |
+| `acc(G, bodies, e)` | Writes the accelerations into the system's own `ax`, `ay`, `az`: the call form expected by the integrators. |
 
-Each unique pair is evaluated once and applied to both bodies (Newton's third law), which halves the work of the notebook's double loop and makes the total momentum conserved to rounding.
-
-```cpp
-#include "physics/accelerations.h++"
-
-Object b;
-b.add(1.0, {0, 0, 0}, {});
-b.add(1.0, {1, 0, 0}, {});
-
-physics::acc(1.0, b, 0.0);                 // into b.ax, b.ay, b.az
-b.acceleration()[0];                       // (1, 0, 0)
-b.acceleration()[1];                       // (-1, 0, 0)
-
-soa::Vec3Array out(b.size());
-physics::acc(1.0, b, 0.0, out.view());     // into a separate buffer; b is not modified
-```
-
-Since `acc` is overloaded, `physics::acc` cannot be passed by name where a callable is expected; a lambda selects the overload (see Section 12.2):
-
-```cpp
-auto direct = [](double G, Object& b, double e) { physics::acc(G, b, e); };
-```
+All three compute $a_i=-G\sum_{j\neq i}m_j\,r_{ij}/(\lvert r_{ij}\rvert^2+e^2)^{3/2}$ (Eq. (4)). Each unique pair is evaluated once and applied to both bodies (Newton's third law), which halves the work of the notebook's double loop and conserves the total momentum to rounding. They throw `std::invalid_argument` if the sizes do not match or if the output view overlaps the displacements or masses. Because `acc` is overloaded, it cannot be passed by name where a callable is expected; a small lambda that selects the third form is used instead (the pipeline's `build_force` does this).
 
 ---
 
-## 11. Force evaluation: the Barnes-Hut octree
+## 16. Force evaluation: the Barnes-Hut octree
 
-Declared in `include/physics/barnes_hut.h++`. This module is the complete C++ counterpart of the notebook's Barnes-Hut cell and offers an $\mathcal{O}(N\log N)$ replacement for `physics::acc`.
+Declared in `include/physics/barnes_hut.h++`. This module is the C++ counterpart of the notebook's Barnes-Hut cell and offers an $\mathcal{O}(N\log N)$ replacement for `physics::acc`.
 
-### 11.1 The method in brief
+### 16.1 The method in brief
 
 Direct summation (Eq. (4)) evaluates every pair of bodies and costs $\mathcal{O}(N^2)$ per force evaluation. The Barnes-Hut method (Barnes & Hut, 1986) replaces a compact group of distant bodies by a single pseudo-body carrying their total mass at their centre of mass. The bodies are organised in an *octree*: a hierarchy of cubic cells, each of which can be split into eight equal octants.
 
-**Construction.** The root cell is the smallest cube that encloses all bodies. A body descends from the root into the octant that contains it (Eq. (16)),
+**Construction.** The root cell is the smallest cube that encloses all bodies, enlarged by a small margin. A body descends from the root into the octant that contains it (Eq. (16)),
 
 $$k=[x\geq c_x]+2\,[y\geq c_y]+4\,[z\geq c_z],\qquad k\in\{0,\dots,7\}$$
 
@@ -551,138 +774,52 @@ computed from the leaves upwards.
 
 $$\frac{s}{d}<\theta,$$
 
-and is otherwise opened and its children are examined. A cell that contains body $i$ is always opened, regardless of the criterion (Salmon & Warren, 1994). Leaves are summed exactly, skipping body $i$ itself. The opening angle $\theta$ controls the trade-off between accuracy and cost: $\theta=0$ opens every cell and reproduces direct summation, and $\theta\approx0.5$ to $1$ is the usual range. The softening is the Plummer softening of Eq. (4), identical to that of `physics::acc`.
+and is otherwise opened and its children examined. A cell that contains body $i$ is always opened, regardless of the criterion (Salmon & Warren, 1994). Leaves are summed exactly, skipping body $i$ itself. $\theta=0$ opens every cell and reproduces direct summation; $\theta\approx0.5$ to $1$ is the usual range. The softening is the Plummer softening of Eq. (4), identical to that of `physics::acc`. The tree is rebuilt at every force evaluation, because the bodies move between evaluations.
 
-The tree is rebuilt at every force evaluation, because the bodies move between evaluations.
+### 16.2 Data layout
 
-### 11.2 Data layout
+The whole tree is held by one `physics::Nodes` object as a Structure of Arrays (Section 9.5). Node `n` is the `n`-th entry of every array, and nodes refer to each other by index, never by pointer, so the arrays may grow during construction. The root is node 0.
 
-The whole tree is held by one `physics::Nodes` object as a Structure of Arrays, in the same way as `Object` holds all bodies. Node `n` is the `n`-th entry of every array, and nodes refer to each other by index, never by pointer, so the arrays may grow during construction. The root is node 0.
-
-| Array | Type | Meaning |
-|---|---|---|
-| `centre` | `soa::Vec3Array` | geometric centre of the cell |
-| `com` | `soa::Vec3Array` | centre of mass of the bodies in the cell, $\hat{R}_c$ |
-| `half` | `std::vector<double>` | half of the side length of the cell |
-| `mass` | `std::vector<double>` | total mass in the cell, $M_c$ |
-| `first_child` | `std::vector<std::size_t>` | index of child 0, or `NONE` for a leaf |
-| `first_body` | `std::vector<std::size_t>` | first body held by a leaf, or `NONE` if empty |
-| `next_body` | `std::vector<std::size_t>` | next body in the same leaf; one entry per **body**, not per node |
-
-Three design decisions follow from this layout.
-
-- **Contiguous children.** The eight children of a node are allocated together, so child `o` of node `n` is node `first_child[n] + o`. Only one index per node is needed, and the octant number of Eq. (16) maps directly to a child index.
-- **Parents precede children.** A child is always appended after its parent, so every child has a larger index than its parent. The bottom-up pass that computes the mass moments, and the depth computation of `stats()`, therefore reduce to a plain sweep over the arrays, with no recursion.
-- **Leaf lists.** A leaf holds one body, except at `max_depth`, where the bodies of a leaf are chained through `next_body`. The tree walk always sums a leaf body by body and exactly, so sharing a leaf costs no accuracy; only the cost of that leaf grows with the number of its bodies.
-
-The memory cost is 80 bytes per node (ten `double`-sized entries) and 8 bytes per body.
-
-### 11.3 Interface
-
-**Force routines**
-
-| Function | Description |
+| Array | Meaning |
 |---|---|
-| `acc_bh(G, const Object& bodies, e, theta, soa::Vec3Span out)` | Writes the Barnes-Hut accelerations into `out` (size $N$). The counterpart of `acc`; builds a fresh tree. Throws `std::invalid_argument` if the size of `out` is wrong or `theta` is negative. |
-| `acc_bh(G, Object& bodies, e, theta = 0.5)` | Writes the accelerations into the system's `ax`, `ay`, `az`. |
-| `acc_bh_theta(theta)` | Returns a callable `void(double G, Object& bodies, double e)` with `theta` fixed, for code that expects the three-argument form of a force routine (as the integrators of Section 12 do). |
+| `centre` | geometric centre of the cell (a `Vec3Array`) |
+| `com` | centre of mass $\hat{R}_c$ (a `Vec3Array`) |
+| `half` | half of the side length |
+| `mass` | total mass $M_c$ |
+| `first_child` | index of child 0, or `NONE` for a leaf |
+| `first_body` | first body held by a leaf, or `NONE` if empty |
+| `next_body` | next body in the same leaf; one entry per **body**, not per node |
 
-**Diagnostics**
+- **Contiguous children.** The eight children of a node are allocated together, so child `o` of node `n` is node `first_child[n] + o`, and the octant number of Eq. (16) maps directly to a child index.
+- **Parents precede children.** A child always has a larger index than its parent, so the bottom-up pass that computes the mass moments, and the depth computation of `stats()`, are plain reverse sweeps over the arrays, without recursion.
+- **Leaf lists.** A leaf holds one body, except at `max_depth`, where its bodies are chained through `next_body`. The walk sums a leaf body by body and exactly, so sharing a leaf costs no accuracy.
 
-| Function | Description |
+The memory cost is 80 bytes per node and 8 bytes per body.
+
+### 16.3 Interface
+
+| Function / member | Description |
 |---|---|
-| `force_error(a_tree, a_direct)` | Relative force error $\lvert\hat{a}_i^{\mathrm{BH}}-\hat{a}_i^{\mathrm{direct}}\rvert/\lvert\hat{a}_i^{\mathrm{direct}}\rvert$ of every body. Throws if the two views differ in size. |
-| `Nodes::stats()` | `TreeStats{nodes, leaves, depth}`: number of nodes, number of non-empty leaves and maximum depth. |
+| `acc_bh(G, bodies, e, theta, out)` | Barnes-Hut accelerations into `out` (size $N$); builds a fresh tree. Throws if `out` has the wrong size or `theta` is negative. |
+| `acc_bh(G, bodies, e, theta = 0.5)` | The same into the system's own `ax`, `ay`, `az`. |
+| `acc_bh_theta(theta)` | Returns a callable with the integrators' call form and `theta` fixed (captured by value, so it is safe to create inside a loop over several angles). |
+| `force_error(a_tree, a_direct)` | Relative force error of every body, $\lvert\hat{a}_i^{\mathrm{BH}}-\hat{a}_i^{\mathrm{direct}}\rvert/\lvert\hat{a}_i^{\mathrm{direct}}\rvert$. |
+| `Nodes::build(bodies)` | Builds the tree for the current positions, reusing the memory of the previous tree. |
+| `Nodes::acceleration(i, bodies, G, e, theta)` | Acceleration of body `i` from the walk; `const`, so concurrent calls for different bodies are safe. |
+| `Nodes::stats()` | `TreeStats` with the number of nodes, the number of non-empty leaves and the maximum depth. |
+| `Nodes::size()`, `is_leaf(n)`, `child(n, o)` | Number of nodes; whether `n` is a leaf; index of child `o` of `n`. |
+| `Nodes::octant(n, r)`, `contains(n, r)` | The octant of Eq. (16), and the containment test of the opening rule. |
+| `Nodes::NONE`, `Nodes::max_depth` | The "no child / no body" marker and the depth limit (32). |
 
-**The class `Nodes`**
-
-| Member | Description |
-|---|---|
-| `build(bodies)` | Builds the tree for the current positions: bounding cube, insertion of all bodies, mass moments. Reuses the memory of the previous tree. |
-| `acceleration(i, bodies, G, e, theta)` | Acceleration of body `i` from the tree walk. `const`, so concurrent calls for different bodies are safe. |
-| `size()`, `is_leaf(n)`, `child(n, o)` | Number of nodes; whether node `n` is a leaf; index of child `o` of node `n`. |
-| `octant(n, r)`, `contains(n, r)` | The octant of Eq. (16), and the containment test used by the opening rule. |
-| `NONE`, `max_depth` | The "no child / no body" marker, and the depth limit (32). |
-
-Construction helpers (`add`, `subdivide`, `append`, `insert`, `moments`) are private. All entities carry Doxygen comments in the header.
-
-### 11.4 Usage
-
-**Accelerations of a system, directly into its acceleration arrays:**
-
-```cpp
-#include "physics/barnes_hut.h++"
-
-physics::acc_bh(G, bodies, e, 0.5);          // fills bodies.ax, ay, az
-physics::acc_bh(G, bodies, e);               // the same: theta defaults to 0.5
-```
-
-**Comparing with direct summation:**
-
-```cpp
-soa::Vec3Array a_direct(bodies.size()), a_tree(bodies.size());
-physics::acc(G, bodies, e, a_direct.view());
-physics::acc_bh(G, bodies, e, 0.5, a_tree.view());
-
-std::vector<double> error = physics::force_error(a_tree.view(), a_direct.view());
-```
-
-**Inspecting the tree:**
-
-```cpp
-physics::Nodes tree;
-tree.build(bodies);
-const physics::TreeStats s = tree.stats();   // s.nodes, s.leaves, s.depth
-const double M = tree.mass[0];               // total mass, stored at the root
-const Vec3 R = tree.com.view()[0];           // centre of mass of the whole system
-
-// Descend to the leaf that holds body 0 and list the bodies in it
-const Vec3 r0 = bodies.displacement()[0];
-std::size_t n = 0;
-while (!tree.is_leaf(n)) {
-    n = tree.child(n, tree.octant(n, r0));
-}
-for (std::size_t j = tree.first_body[n]; j != physics::Nodes::NONE; j = tree.next_body[j]) {
-    std::cout << "leaf body " << j << '\n';  // normally only body 0 itself
-}
-```
-
-**Acceleration of a single body.** `Nodes::acceleration` returns the same value that `acc_bh` writes for that body:
-
-```cpp
-const Vec3 a7 = tree.acceleration(7, bodies, G, e, 0.5);
-```
-
-**Reusing one tree across steps.** `acc_bh` constructs a new `Nodes` object, and therefore reallocates its arrays, at every call. A program that evaluates forces many times can keep one tree and call `build` repeatedly, which reuses the memory:
-
-```cpp
-physics::Nodes tree;
-soa::Vec3Span a = bodies.acceleration();
-for (std::size_t step = 0; step < steps; ++step) {
-    /* ... move the bodies ... */
-    tree.build(bodies);
-    for (std::size_t i = 0; i < bodies.size(); ++i) {
-        a.set(i, tree.acceleration(i, bodies, G, e, theta));
-    }
-}
-```
-
-**Fixing the opening angle for an integrator:**
-
-```cpp
-for (const double theta : {0.25, 0.5, 1.0}) {
-    const auto force = physics::acc_bh_theta(theta);   // theta captured by value
-    force(G, bodies, e);                               // same call form as acc(G, bodies, e)
-}
-```
+The construction helpers (`add`, `subdivide`, `append`, `insert`, `moments`) are private. A program that evaluates forces many times can keep one `Nodes` object and call `build` before every evaluation to avoid reallocating the arrays; `acc_bh` itself constructs a new tree on every call. The single-body walk returns exactly the value that `acc_bh` writes for that body, which makes it suitable for inspecting individual bodies.
 
 ---
 
-## 12. Time integrators
+## 17. Time integrators and the registry
 
 Declared in the headers of `include/integrators/`, all in the namespace `integrators`. These are the C++ counterparts of the six `run_*` functions of the notebook.
 
-### 12.1 Overview
+### 17.1 Overview
 
 | Key | Scheme | Functions | Header | Order | Symplectic | Force evaluations per step |
 |---|---|---|---|---|---|---|
@@ -693,155 +830,49 @@ Declared in the headers of `include/integrators/`, all in the namespace `integra
 | RK2 | Runge-Kutta, explicit midpoint (Runge, 1895) | `rk2_step`, `rk2_run` | `runge_kutta.h++` | 2 | no | 2 |
 | RK4 | classical Runge-Kutta (Kutta, 1901) | `rk4_step`, `rk4_run` | `runge_kutta.h++` | 4 | no | 4 |
 
-The keys are those of the notebook's `integrator_registry`. The force evaluations per step include the evaluation at the new displacements, which the next step reuses as its starting acceleration, so no force is ever evaluated twice.
+The force evaluations per step include the evaluation at the new displacements, which the next step reuses as its starting acceleration, so no force is ever evaluated twice.
 
-Every integrator follows the same contract:
+### 17.2 The common contract
 
-- **`*_run(bodies, G, e, h, steps, force)`** first computes $a(r_0)$ with `force`, so that the stored accelerations need not be valid on entry (for example straight after `Object::add` or `minimal::copy_bodies`), and then makes `steps` steps of size `h`. The system is advanced in place. A run of $n$ steps costs $k\,n+1$ force evaluations, with $k$ from the table above. It throws `std::invalid_argument` if `force` is empty.
-- **`*_step(bodies, G, e, h, force)`** makes a single step. On entry `ax`, `ay`, `az` must hold $a(r_n)$; on exit they hold $a(r_{n+1})$, so that consecutive steps can be chained without further force evaluations. `h` may be negative, which integrates backwards in time.
-- On exit of either function, the displacements and velocities refer to the **same instant**: the half-step velocity of the Leapfrog and the sub-steps of the Yoshida, Forest-Ruth and Runge-Kutta schemes are all completed inside the step. The state left behind by one integrator is therefore an ordinary phase-space point, which any other integrator can continue from (the hot-swap of Experiment 3).
-- Because every `*_run` recomputes $a(r)$ on entry, which depends on the displacements only, splitting one run into several consecutive calls gives the same result as a single call.
+- **`*_run(bodies, G, e, h, steps, force)`** first computes $a(r_0)$ with `force`, so the stored accelerations need not be valid on entry (e.g. straight after `Object::add` or `minimal::copy_bodies`), and then makes `steps` steps of size `h`, advancing the system in place. A run of $n$ steps costs $k\,n+1$ force evaluations, with $k$ from the table. It throws `std::invalid_argument` if `force` is empty.
+- **`*_step(bodies, G, e, h, force)`** makes a single step. On entry `ax`, `ay`, `az` must hold $a(r_n)$; on exit they hold $a(r_{n+1})$, so consecutive steps can be chained without further force evaluations. `h` may be negative, which integrates backwards in time.
+- On exit of either function, **the displacements and velocities refer to the same instant**: the half-step velocity of the Leapfrog and the sub-steps of the Yoshida, Forest-Ruth and Runge-Kutta schemes are all completed inside the step. The state left behind by one integrator is therefore an ordinary phase-space point from which any other integrator can continue; this is what makes hot-swap schedules exact.
+- Because every `*_run` recomputes $a(r)$ on entry, which depends only on the displacements, splitting one run into several consecutive calls gives the same result as a single call. The pipeline relies on this: it calls the run function once per frame, at the cost of one extra force evaluation per frame. Where that cost matters, the step functions can be chained directly after one initial force evaluation.
 
-### 12.2 Force routines
+### 17.3 Force routines
 
-An integrator receives its force routine as an `integrators::Force` (declared in `integrators/force.h++`),
+An integrator receives its force routine as an `integrators::Force` (declared in `integrators/force.h++`), a `std::function` taking `G`, the system and `e`, which must write the accelerations of the current displacements into the system's own `ax`, `ay`, `az`. Direct summation fits this form through a lambda that selects the third overload of `physics::acc`, and the Barnes-Hut tree through `physics::acc_bh_theta(theta)`. Any other callable with the same signature works as well; the notebook's `CountedForce`, which counts the force evaluations of a run, becomes a lambda that increments a captured counter before calling the actual force routine.
 
-```cpp
-using Force = std::function<void(double G, Object& bodies, double e)>;
-```
+### 17.4 Using the integrators
 
-which must write the accelerations of the current displacements into the system's own `ax`, `ay`, `az`. Both force routines of the framework fit this form:
+All six `*_run` functions take the same arguments, so replacing one integrator by another, or direct summation by the tree, changes a single name and nothing else. To compare integrators fairly, every run should start from its own copy of the same initial conditions, made with `minimal::copy_bodies`. To record a run in frames by hand (as the pipeline does), a run function is called for `steps_per_frame` steps per frame, and the conserved quantities or a logger row are taken in between.
 
-```cpp
-#include "physics/accelerations.h++"
-#include "physics/barnes_hut.h++"
-#include "integrators/force.h++"
+### 17.5 Scratch storage of the Runge-Kutta steps: `RKWorkspace`
 
-// Direct summation: a lambda selects the overload acc(G, Object&, e)
-const integrators::Force direct = [](double G, Object& b, double e) { physics::acc(G, b, e); };
-
-// Barnes-Hut with a fixed opening angle
-const integrators::Force tree = physics::acc_bh_theta(0.5);
-```
-
-Any other callable with this signature may be passed as well. The notebook's `CountedForce`, which counts the force evaluations of a run, becomes a capturing lambda:
-
-```cpp
-std::size_t calls = 0;
-const integrators::Force counted = [&calls](double G, Object& b, double e) {
-    ++calls;
-    physics::acc(G, b, e);
-};
-
-integrators::rk4_run(bodies, G, e, h, 100, counted);   // calls == 4 * 100 + 1
-```
-
-### 12.3 Running an integrator
-
-Each `*_run` function has the same arguments, so the six integrators are used identically:
-
-```cpp
-#include "helpers/minimal.h++"
-#include "procgen/plummer.h++"
-#include "integrators/leapfrog.h++"
-#include "integrators/verlet4.h++"
-#include "integrators/forest_ruth.h++"
-#include "integrators/euler.h++"
-#include "integrators/runge_kutta.h++"
-
-const double G = 1.0, M = 1.0, e = 0.05;
-Object start = procgen::init_random_sphere(20, G, M, 1.2, e, 0.5, 0.5);
-
-const double h = 1e-3;
-const std::size_t steps = 1000;
-
-Object l2  = minimal::copy_bodies(start);   integrators::leapfrog_run(l2,  G, e, h, steps, direct);
-Object vv4 = minimal::copy_bodies(start);   integrators::vv4_run     (vv4, G, e, h, steps, direct);
-Object fr4 = minimal::copy_bodies(start);   integrators::fr4_run     (fr4, G, e, h, steps, direct);
-Object fe1 = minimal::copy_bodies(start);   integrators::euler_run   (fe1, G, e, h, steps, direct);
-Object rk2 = minimal::copy_bodies(start);   integrators::rk2_run     (rk2, G, e, h, steps, direct);
-Object rk4 = minimal::copy_bodies(start);   integrators::rk4_run     (rk4, G, e, h, steps, tree);
-```
-
-`copy_bodies` gives every run its own copy of the same initial conditions.
-
-**Recording a run in frames.** The notebook's experiments call an integrator for a fixed number of steps per stored frame and evaluate the conserved quantities in between. The same loop in C++:
-
-```cpp
-#include "helpers/verificators.h++"
-
-Object b = minimal::copy_bodies(start);
-const verify::ConservationState s0 = verify::conservation_state(b, G, e);
-const double p_ref = verify::p_scale(b), l_ref = verify::l_scale(b);
-
-const std::size_t n_frames = 100, steps_per_frame = 10;
-std::vector<double> h_err{0.0}, p_err{0.0}, l_err{0.0};
-
-for (std::size_t f = 0; f < n_frames; ++f) {
-    integrators::fr4_run(b, G, e, h, steps_per_frame, direct);   // continues from the current state
-
-    const verify::ConservationState sn = verify::conservation_state(b, G, e);
-    h_err.push_back(verify::h_rel(s0.H, sn.H));
-    p_err.push_back(verify::p_rel(s0.P, sn.P, p_ref));
-    l_err.push_back(verify::l_rel(s0.L, sn.L, l_ref));
-}
-```
-
-Each call of `fr4_run` costs one extra force evaluation for $a(r)$ on entry. If this matters, the step function can be chained directly instead, after one initial force evaluation:
-
-```cpp
-direct(G, b, e);                                   // a(r_0)
-for (std::size_t n = 0; n < steps; ++n) {
-    integrators::fr4_step(b, G, e, h, direct);     // a(r_{n+1}) is left in b for the next step
-}
-```
-
-**Hot-swapping integrators.** Since every integrator leaves a consistent state behind, a schedule of integrators can advance one system in consecutive segments, as in Experiment 3:
-
-```cpp
-#include <functional>
-#include <map>
-#include <string>
-
-using Run = std::function<void(Object&, double, double, double, std::size_t, const integrators::Force&)>;
-
-const std::map<std::string, Run> registry = {
-    {"L2",  integrators::leapfrog_run}, {"FR4", integrators::fr4_run}, {"VV4", integrators::vv4_run},
-    {"FE1", integrators::euler_run},    {"RK2", integrators::rk2_run}, {"RK4", integrators::rk4_run},
-};
-
-Object b = minimal::copy_bodies(start);
-for (const std::string key : {"L2", "RK2", "FR4", "RK4", "VV4", "FE1"}) {
-    registry.at(key)(b, G, e, h, 500, tree);       // each integrator continues from the state of the last one
-}
-```
-
-### 12.4 Scratch storage of the Runge-Kutta steps: `RKWorkspace`
-
-A Runge-Kutta stage requires the accelerations of a *trial* configuration, $r_n + c\,h\,k_r$, which is not the state the bodies are in. The notebook's `acc_stage` writes the trial displacements into the bodies temporarily and restores them afterwards. The C++ port writes them into a separate system instead, `RKWorkspace::stage`, which holds the masses of the real system; the force routine is called on that system, so the real one is never modified before the step is complete, and any `Force`, direct or Barnes-Hut, works without change.
+A Runge-Kutta stage requires the accelerations of a *trial* configuration, $r_n + c\,h\,k_r$, which is not the state the bodies are in. The notebook's `acc_stage` writes the trial displacements into the bodies temporarily and restores them afterwards. The C++ port writes them into a separate system instead, `RKWorkspace::stage`, which carries the masses of the real system; the force routine is called on that system, so the real one is never modified before the step is complete, and any force routine works without change.
 
 | Member | Description |
 |---|---|
-| `stage` | an `Object` with the masses of the system and the trial displacements; the force writes the stage slopes $k_v$ into its accelerations (its velocities are unused) |
+| `stage` | an `Object` with the masses of the system and the trial displacements; the force writes the stage slopes $k_v$ into its accelerations |
 | `k_r` | displacement slope of the latest stage |
 | `sum_r`, `sum_v` | weighted sums of the slopes (RK4 only) |
-| `prepare(bodies)` | sizes all buffers for `bodies` and copies its masses; called by the step functions themselves |
+| `prepare(bodies)` | sizes all buffers and copies the masses; called by the step functions themselves |
 
-`rk2_run` and `rk4_run` allocate one workspace and reuse it for every step. When steps are chained by hand, a workspace should likewise be created once and passed to every step; the overloads `rk2_step(bodies, G, e, h, force)` and `rk4_step(bodies, G, e, h, force)` without a workspace allocate a new one on every call and are meant for single steps only.
+`rk2_run` and `rk4_run` allocate one workspace and reuse it for every step. When steps are chained by hand, one workspace should likewise be created once and passed to every step; the step overloads without a workspace allocate a new one on every call and are meant for single steps only. A workspace may be passed in any state and reused for a system of a different size.
 
-```cpp
-integrators::RKWorkspace ws;                       // allocated once
-direct(G, b, e);                                   // a(r_0)
-for (std::size_t n = 0; n < steps; ++n) {
-    integrators::rk4_step(b, G, e, h, direct, ws); // reuses the buffers of ws
-}
-```
+### 17.6 The registry
 
-A workspace may be passed in any state and may be reused for a system of a different size, since `prepare` resizes it as required.
+Declared in `include/integrators/registry.h++`. `integrators::registry` is a compile-time table of six `IntegratorInfo` entries, one per integrator, each holding the key, the readable label used in plot titles, the order, whether the scheme is symplectic, the force evaluations per step, and a pointer to the `*_run` function. It is the C++ form of the notebook's `integrator_registry` and the only place where the JSON keys are connected to the functions.
 
-### 12.5 Coefficients and relations between the schemes
+| Function | Description |
+|---|---|
+| `find_integrator(key)` | pointer to the entry with that key, or null if there is none |
+| `get_integrator(key)` | the entry; throws `std::invalid_argument` naming the key and listing the available keys |
+| `registry_keys()` | all keys as one comma-separated string, for messages |
 
-The coefficients of the two fourth-order symplectic schemes are available as compile-time constants:
+A hot-swap schedule is simply a sequence of registry lookups whose run functions advance the same system one after another. A new integrator becomes available to every JSON file, every schedule and the `--list` command by implementing a `*_run` function with the common signature and contract (17.2) and adding one entry to the table.
+
+### 17.7 Coefficients and relations between the schemes
 
 | Constant | Value | Meaning |
 |---|---|---|
@@ -852,12 +883,103 @@ The coefficients of the two fourth-order symplectic schemes are available as com
 
 Two of the six integrators coincide algebraically with others, which should be kept in mind when their results are compared:
 
-- **L2 and the Velocity Verlet step.** The kick-drift-kick Leapfrog and `vv_step` are the same scheme, and `leapfrog_step` and `vv_step` produce identical results.
+- **L2 and the Velocity Verlet step.** The kick-drift-kick Leapfrog and `vv_step` are the same scheme and produce identical results.
 - **FR4 and VV4.** The drift coefficients of FR4 equal the Yoshida sub-steps, $d = (w_1, w_0, w_1, 0)$, and its kick coefficients equal the merged half-kicks of three consecutive Velocity Verlet steps, $c = (w_1/2,\,(w_1+w_0)/2,\,(w_0+w_1)/2,\,w_1/2)$. FR4 is therefore the same method as VV4; the two differ only in the rounding of the merged kicks, and their results agree to rounding error.
 
 ---
 
-## 13. Correspondence with the notebook
+## 18. The logger: `data_analysis`
+
+Declared in `include/analysis/logger.h++` (port of the notebook's logger). The log of one run is a `Log` structure whose central member is the table described in Section 7.1: a flat, row-major array of doubles with one row per frame and `7 + 3N` columns (Section 9.6). The table is preallocated for the whole run and filled with NaN, so logging a frame never reallocates and unwritten rows are recognisable.
+
+| Member of `Log` | Content |
+|---|---|
+| `table`, `columns`, `index` | the table, its column names, and the map from name to column number |
+| `n_rows`, `N` | rows written so far; number of bodies |
+| `G`, `e` | constants used for every row |
+| `H_0`, `P_0`, `L_0`, `P_scale`, `L_scale` | references of the relative errors, taken at row 0 |
+| `segments` | (first row, label) of every integrator segment |
+| `n_columns()`, `capacity()` | number of columns; number of rows allocated |
+
+| Function | Description |
+|---|---|
+| `init_log(G, e, bodies, n_frames, t = 0)` | creates the log for `n_frames + 1` rows, stores the references and logs the initial state as row 0; throws if $H_0 = 0$, since the relative energy error would be undefined |
+| `log_state(log, bodies, t)` | appends the current state as the next row (absolute and relative values computed in the same call); throws if the log is full or the number of bodies differs |
+| `log_segment(log, label)` | marks the start of an integrator segment at the last logged row, which is the state handed over to the new integrator |
+| `log_rows(log)` | read-only view of the rows written so far |
+| `log_column(log, name)` | one column by name (a copy, since a column is strided in a row-major table); throws for an unknown name |
+| `log_trajectories(log)` | trajectories with the body index first and the frame second, the notebook's `(N, rows, 3)` layout |
+| `log_summary(log, os)` | prints $H_0$, $\lvert P_0\rvert$, $\lvert L_0\rvert$, the maximum relative errors (ignoring NaN) and the final energy error |
+| `log_to_csv(log, path)` | writes the rows logged so far as CSV, plus the segments file if there are segments; creates missing folders |
+
+Every accessor works on the written rows only, so a run that was interrupted half-way can still be inspected and saved.
+
+---
+
+## 19. The JSON module: `json`
+
+Declared in `include/io/json.h++`. A small, dependency-free implementation of JSON, written for the experiment files and the meta file.
+
+**Values.** A `json::Value` holds one of six types: null, boolean, number, string, array or object. Values are constructed directly from booleans, numbers and strings; empty arrays and objects are created with `Value::array()` and `Value::object()` and filled with `push_back` and `set` (which replaces an existing key and can be chained). Type queries (`is_null`, `is_bool`, `is_number`, `is_string`, `is_array`, `is_object`) and typed accessors (`as_bool`, `as_number`, `as_string`, `as_array`) are provided; an accessor used on the wrong type throws `json::TypeError`. Objects are searched with `find` (null if absent), `contains` and `at`, and list their keys in file order with `keys`. A number additionally remembers whether it was written as a whole number, which `is_integer` reports and the loader uses for counts.
+
+**Objects in SoA form.** An object stores its keys and its values as two parallel arrays (Section 9.5). This keeps the order of the file, lets the writer reproduce the order in which an object was built, and makes duplicate keys trivial to detect. Experiment files have a few dozen keys at most, so a linear search is faster than a hash map here.
+
+| Function | Description |
+|---|---|
+| `parse(text)` | parses a complete document; throws `json::ParseError` with line and column |
+| `parse_file(path)` | reads and parses a file; errors read `file:line:column: invalid JSON: …`, a form that editors such as CLion turn into a link |
+| `dump(value, indent = 2)` | serialises a value; numbers in shortest round-trip form, whole numbers written as fractions keep their decimal point (`1.0`), NaN and infinities become null, and arrays of plain values stay on one line |
+| `write_file(value, path, indent = 2)` | writes a value to a file, creating missing folders |
+| `type_name(type)` | name of a type for messages |
+
+The parser is strict (Section 6.2), guards against excessive nesting, and decodes `\u` escapes including surrogate pairs to UTF-8.
+
+---
+
+## 20. The pipeline modules: `pipeline`
+
+### 20.1 The experiment description: `experiment.h++`
+
+`pipeline::Experiment` is the checked, fully resolved description of one experiment, the C++ form of the notebook's `cfg` dictionary. It consists of the name, description, source file, seed, `G` and softening, the integrator `schedule` (a list of keys), and one structure per block: `ForceConfig` (method and `theta`), `TimeConfig` (the keys of the `time` block and the derived `t_total`, `dt`, `steps_per_frame` and `frames_per_segment`), `BodiesConfig` (the type and the fields of every type, an explicit list being a list of `BodySpec` with mass, displacement and velocity), `PlotConfig`, `ReportConfig` and `OutputConfig`. Every field carries its default, so a default-constructed structure describes the defaults of Section 6.
+
+| Function | Description |
+|---|---|
+| `load_experiment(path)` | reads, checks and completes a file; throws `pipeline::ExperimentError` naming the file and the key at fault, or `json::ParseError` for malformed JSON |
+| `load_experiment(value, source)` | the same for an experiment already held as a `json::Value`, e.g. one built in code for a quick test (the notebook's dictionary form) |
+| `plots_to_json(plots)` | the completed `plots` block as JSON, as written into the meta file |
+| `force_method_name`, `bodies_type_name` | the JSON spellings of the enumerations |
+
+Internally, every block is passed through a schema check, the notebook's `check_block`: a list of required keys, a list of optional keys, rejection of anything else, and the underscore rule. Each value is then read with a checker for its kind (positive number, non-negative number, whole number, boolean, string, three-vector), which produces the error messages of Section 6.
+
+### 20.2 Running experiments: `runtime.h++`
+
+| Function | Description |
+|---|---|
+| `build_force(cfg)` | the force routine of the experiment (the notebook's `build_force`) |
+| `build_bodies(cfg)` | the initial conditions, after re-seeding the generator (the notebook's `build_bodies`) |
+| `simulate(cfg, os)` | builds, prints the header, logs and integrates frame by frame through the schedule, and prints the summary and closure report; writes no file. Returns a `RunResult`. |
+| `save_results(result, options, os)` | decides the CSV, meta and plot paths and writes the CSV, segments and meta files |
+| `plot_results(result, options, os)` | starts the plotter unless plotting is disabled; returns whether figures were made |
+| `run_experiment(cfg or path, options, os)` | the three steps above in sequence (the notebook's `run_experiment`) |
+
+`RunResult` holds everything a run produced: the experiment, the log, an independent copy of the initial conditions, the bodies in their final state, the runtime inside the integrators, the closure errors, the paths of the CSV file, meta file and plot folder, and whether plotting succeeded. `RunOptions` carries the command-line overrides (CSV path, plot folder, plotting on or off, interactive window, interpreter). Since simulation, saving and plotting are separate functions, a program of one's own can, for example, simulate many variations of one experiment in a loop and save only some of them, or analyse a `RunResult` directly in C++ without writing any file.
+
+### 20.3 Handing a run to Python: `plotter.h++`
+
+| Function | Description |
+|---|---|
+| `project_root()` | the folder of `CMakeLists.txt` as recorded by CMake, or the working directory without it |
+| `resolve_from_root(path)` | keeps absolute paths, takes relative ones relative to the project root |
+| `python_interpreter(requested)` | the interpreter according to the precedence of Section 3.4 |
+| `plotter_script(requested)` | the requested script, or `scripts/plot_log.py` in the project root |
+| `plotter_command(call)` | the shell command for a `PlotterCall`, with every argument quoted |
+| `run_plotter(call, os)` | prints and runs the command, waits for it, and reports failures with a hint; returns whether it succeeded |
+
+A `PlotterCall` names the interpreter, the script, the meta file and an optional override of the interactive window. The plotter is started through the system shell; arguments are quoted so that paths with spaces or quotes are passed intact.
+
+---
+
+## 21. Correspondence with the notebook
 
 **Helpers, initial conditions and conserved quantities**
 
@@ -866,36 +988,27 @@ Two of the six integrators coincide algebraically with others, which should be k
 | `class Body` (list of objects) | `Object` (one object for all bodies) | SoA instead of a list of bodies |
 | NumPy vector operations | `Vec3`, `soa::` bulk operations | |
 | `rnd.seed(seed)`, `rnd.random()` | `minimal::set_seed`, `minimal::random_uniform` | same default seed, 256; a different generator, so the numbers differ |
-| `copy_bodies` | `minimal::copy_bodies` | |
-| `random_direction` | `minimal::random_direction` | |
-| `to_com_frame` | `minimal::to_com_frame` | |
+| `copy_bodies`, `random_direction`, `to_com_frame` | `minimal::` functions of the same names | |
 | `euclidian_distance` | `minimal::euclidean_distance` | spelling corrected |
 | `vel_init`, `get_perpendicular`, `vel_direction` | `minimal::` functions of the same names | |
-| `init_plummer` | `procgen::init_plummer` | random numbers drawn in the same order |
-| `virialise` | `procgen::virialise` | |
-| `init_random_sphere` | `procgen::init_random_sphere` | random numbers drawn in the same order; throws on invalid arguments |
+| `init_plummer`, `init_random_sphere`, `virialise` | `procgen::` functions of the same names | random numbers drawn in the same order; invalid arguments throw |
 | `t_abs` | `verify::t_abs` | $m\lvert v\rvert^2/2$ instead of $\lvert p\rvert^2/(2m)$; no division |
-| `v_abs`, `h_abs`, `h_rel` | `verify::` functions of the same names | |
-| `p_abs`, `p_scale`, `l_abs`, `l_scale`, `vec_rel` | `verify::` functions of the same names | plus the aliases `p_rel`, `l_rel` |
-| `conservation_state` | `verify::conservation_state` | returns a struct `{H, P, L}` |
+| `v_abs`, `h_abs`, `h_rel`, `p_abs`, `p_scale`, `l_abs`, `l_scale`, `vec_rel` | `verify::` functions of the same names | plus the aliases `p_rel`, `l_rel` |
+| `conservation_state` | `verify::conservation_state` | returns a structure `{H, P, L}` |
 | `acc` | `physics::acc` | Newton's third law halves the work |
 
 **Integrators**
 
 | Notebook | C++ | Remark |
 |---|---|---|
-| `acc_func` argument of `run_*` | `integrators::Force` | any callable `void(double G, Object& bodies, double e)` |
-| `CountedForce` | a capturing lambda (Section 12.2) | |
-| `run_l_2` | `integrators::leapfrog_run` | per step: `leapfrog_step` |
-| `run_vv_4`, `yoshida_x1`, `yoshida_x0` | `integrators::vv4_run`, `yoshida::w1`, `yoshida::w0` | per step: `vv4_step`, built from `vv_step` |
-| `run_fr_4`, `fr_chi`, `fr_c`, `fr_d` | `integrators::fr4_run`, `forest_ruth::chi`, `forest_ruth::c`, `forest_ruth::d` | per step: `fr4_step` |
-| `run_fe_1` | `integrators::euler_run` | per step: `euler_step` |
-| `run_rk_2` | `integrators::rk2_run` | per step: `rk2_step` |
-| `run_rk_4` | `integrators::rk4_run` | per step: `rk4_step` |
-| `acc_stage` | `integrators::RKWorkspace::stage` | trial displacements in a separate system instead of swapping them into the bodies |
-| `integrator_registry` | a `std::map` of the `*_run` functions (Section 12.3) | not part of the framework yet |
+| `acc_func` argument of `run_*` | `integrators::Force` | any callable with the same call form |
+| `CountedForce` | a capturing lambda (Section 17.3) | |
+| `run_l_2`, `run_vv_4`, `run_fr_4`, `run_fe_1`, `run_rk_2`, `run_rk_4` | `leapfrog_run`, `vv4_run`, `fr4_run`, `euler_run`, `rk2_run`, `rk4_run` | each with a `*_step` function |
+| `yoshida_x1`, `yoshida_x0`, `fr_chi`, `fr_c`, `fr_d` | `yoshida::w1`, `yoshida::w0`, `forest_ruth::chi`, `forest_ruth::c`, `forest_ruth::d` | |
+| `acc_stage` | `RKWorkspace::stage` | trial displacements in a separate system |
+| `integrator_registry` | `integrators::registry` | adds the force evaluations per step |
 
-L2, FR4, FE1, RK2 and RK4 perform the same updates as the notebook, in the same order: every displacement and velocity update of the notebook is a `soa::axpy` here, and the Runge-Kutta slopes are summed with the weights 1, 2, 2, 1 in the order of the notebook. VV4 uses the kick-drift-kick form of the Velocity Verlet step, which is algebraically identical to the notebook's form $r_{n+1}=r_n+h\,v_n+\tfrac{h^2}{2}a_n$, $v_{n+1}=v_n+\tfrac{h}{2}(a_n+a_{n+1})$ but needs no copy of $a_n$. Since `physics::acc` sums the pair forces in a different order, results agree with the notebook to rounding error rather than bit for bit.
+L2, FR4, FE1, RK2 and RK4 perform the same updates as the notebook in the same order, and VV4 uses the kick-drift-kick form of the Velocity Verlet step, which is algebraically identical to the notebook's form but needs no copy of $a_n$. Since `physics::acc` sums the pair forces in a different order, results agree with the notebook to rounding error rather than bit for bit.
 
 **Barnes-Hut**
 
@@ -903,58 +1016,72 @@ L2, FR4, FE1, RK2 and RK4 perform the same updates as the notebook, in the same 
 |---|---|---|
 | `max_depth_bh` | `Nodes::max_depth` | same value, 32 |
 | `class Node` (one object per cell) | `Nodes` (one object for all cells) | SoA instead of a linked tree |
-| `octant_bh` | `Nodes::octant` | Eq. (16) |
-| `subdivide_bh` | `Nodes::subdivide` | Eq. (17) |
-| `insert_bh` | `Nodes::insert` | recursive, as in the notebook |
+| `octant_bh`, `subdivide_bh`, `insert_bh`, `contains_bh` | `Nodes::octant`, `subdivide`, `insert`, `contains` | Eqs. (16), (17) |
 | `moments_bh` | `Nodes::moments` | Eq. (18); reverse sweep instead of recursion |
 | `build_tree_bh` | `Nodes::build` | same bounding cube and margin |
-| `contains_bh` | `Nodes::contains` | |
 | `node_acc_bh` | `Nodes::acceleration` | Eq. (19); explicit stack instead of recursion |
-| `acc_bh` | `physics::acc_bh` | |
-| `acc_bh_theta` | `physics::acc_bh_theta` | |
-| `force_error_bh` | `physics::force_error` | |
-| `tree_stats_bh` | `Nodes::stats` | |
+| `acc_bh`, `acc_bh_theta` | `physics::acc_bh`, `physics::acc_bh_theta` | |
+| `force_error_bh`, `tree_stats_bh` | `physics::force_error`, `Nodes::stats` | |
 
-The following differences in the Barnes-Hut port are intentional and do not change the algorithm:
+The intentional differences of the Barnes-Hut port do not change the algorithm: the walk uses an explicit stack of fixed size, since the depth is bounded; the opening test is evaluated as $s^2<\theta^2d^2$, which avoids a square root, so a negative $\theta$ is rejected; softened distances use `s * sqrt(s)` instead of a power function; and the leaf list is chained through `next_body` instead of a Python list.
 
-- The tree walk visits the children in the order 0 to 7, as the notebook does, but uses an explicit stack of fixed size, since the depth is bounded by `max_depth`.
-- The opening test is evaluated as $s^2<\theta^2d^2$, which avoids a square root and is equivalent to $s<\theta d$ for $\theta\geq0$; a negative $\theta$ is therefore rejected.
-- Softened distances use `s * sqrt(s)` instead of `pow(s, 1.5)`, as in `physics::acc`.
-- The notebook's leaf stores a Python list of bodies; here the list is chained through `next_body`.
+**Logger, loader, runtime and plotter**
+
+| Notebook | C++ / Python | Remark |
+|---|---|---|
+| `init_log`, `log_state`, `log_segment`, `log_rows`, `log_column`, `log_trajectories`, `log_summary` | `data_analysis::` functions of the same names | `log_column` returns a copy |
+| saving the log (not implemented) | `data_analysis::log_to_csv` | plus the segments file |
+| `schema_*`, `check_block`, `check_positive` | internal to `pipeline/experiment.cpp` | same rules; additionally rejects duplicate keys and checks every value's type |
+| `load_experiment(source)` | `pipeline::load_experiment(path)` or `(json::Value)` | the dictionary form becomes a `json::Value` |
+| `build_force`, `build_bodies` | `pipeline::build_force`, `pipeline::build_bodies` | |
+| `run_experiment(source, show)` | `pipeline::run_experiment`, the `main` program | results are saved to disk; plotting runs in a separate process |
+| `run_experiments(sources)` | `main` with several files or a folder | a failing experiment does not stop the others |
+| the result dictionary | `pipeline::RunResult` | adds the output paths |
+| `plot_defaults` | `pipeline::PlotConfig`, `PLOT_DEFAULTS` in the script | extended by file settings |
+| `plot_log`, `choose_bodies_plot` | `scripts/plot_log.py` (`plot_combined`, `choose_bodies`) | adds per-panel files |
+| – | the `output` block, the meta file | new |
 
 ---
 
-## 14. Known limitations
+## 22. Known limitations
 
 **General**
 
-- **`verify::v_abs` is $\mathcal{O}(N^2)$.** Monitoring the energy of a large system is as expensive as one direct force evaluation, also when the forces come from the tree, so it should be done at intervals rather than at every step.
-- **One shared random generator.** Reproducibility depends on the order of all draws in a program; `minimal::set_seed` should be called before each generator whose output is to be compared between programs. The C++ generator (`std::mt19937_64`) is not the one used by Python's `random`, so the same seed gives different, though statistically equivalent, initial conditions in the notebook and here.
-- **Views are not owning.** A `soa::Vec3Span` taken from an `Object` or a `Vec3Array` dangles after `add`, `resize` or `reserve` on that container.
+- **`verify::v_abs` is $\mathcal{O}(N^2)$.** Monitoring the energy of a large system is as expensive as one direct force evaluation, also when the forces come from the tree. The pipeline evaluates it once per logged frame, so `n_frames` should be kept moderate for large $N$.
+- **One shared random generator.** Reproducibility depends on the order of all draws in a program. The pipeline re-seeds before every experiment; programs of one's own should call `minimal::set_seed` before every generator whose output is to be compared. The C++ generator is not Python's, so the same seed gives different, though statistically equivalent, initial conditions in the notebook and here.
+- **Views are not owning.** A view taken from an `Object` or a `Vec3Array` dangles after `add`, `resize` or `reserve` on that container.
 
 **Integrators**
 
 - **Fixed step size only.** All six integrators advance with a constant `h`; there is no adaptive or individual time-stepping, so the closest encounters of a collisional system limit the step size of the whole run.
-- **No registry or hot-swap driver yet.** The notebook's `integrator_registry` and `simulate_hot_swap` have no counterpart in the framework; Section 12.3 shows how both are assembled from the `*_run` functions.
-- **The Runge-Kutta overloads without a workspace allocate on every call.** Loops over `rk2_step` or `rk4_step` should pass one `RKWorkspace` (Section 12.4).
+- **One extra force evaluation per frame in the pipeline.** Calling a `*_run` function once per frame recomputes $a(r)$ on entry. For `steps_per_frame` of 1 or 2 this is a noticeable fraction of the cost; larger frame intervals make it negligible.
+- **The Runge-Kutta step overloads without a workspace allocate on every call.** Loops over `rk2_step` or `rk4_step` should pass one `RKWorkspace`.
 
 **Barnes-Hut**
 
-- **Momentum is not conserved exactly.** The tree forces do not obey Newton's third law, so the total linear momentum and angular momentum drift, and the energy error is larger than for direct summation (see the notebook's Barnes-Hut explanation). The conserved quantities of `verify` always use the exact pair sums.
-- **The tree is rebuilt, and its memory reallocated, at every `acc_bh` call.** A persistent `Nodes` object whose `build` is called repeatedly reuses its memory (Section 11.4); this is not yet exposed through `acc_bh`.
-- **Monopole approximation only.** Each accepted cell contributes a point mass; higher multipole moments are not used.
-- **Single-threaded.** `Nodes::acceleration` is `const` and independent for different bodies, so the force loop can be parallelised, but this has not been done.
-- **Relative force errors are ill-defined where the exact force vanishes.** `force_error` returns infinity or NaN for a body whose direct acceleration is exactly zero.
-- **Bodies closer together than about $2^{-32}$ of the root side share a leaf** and are never separated by further subdivision. They are summed exactly, but a dense clump of such bodies would make that leaf expensive. This is the behaviour of the notebook.
+- **Momentum is not conserved exactly.** The tree forces do not obey Newton's third law, so the total linear and angular momentum drift, and the energy error is larger than for direct summation.
+- **The tree is rebuilt, and its memory reallocated, at every `acc_bh` call.** A persistent `Nodes` object whose `build` is called repeatedly reuses its memory; this is not yet exposed through `acc_bh` or the pipeline.
+- **Monopole approximation only**, and **single-threaded**, although `Nodes::acceleration` is independent for different bodies and could be parallelised.
+- **Relative force errors are ill-defined where the exact force vanishes**: `force_error` returns infinity or NaN for such a body.
+- **Bodies closer together than about $2^{-32}$ of the root side share a leaf.** They are summed exactly, but a dense clump of such bodies would make that leaf expensive. This is the behaviour of the notebook.
+
+**Pipeline**
+
+- **One run per file.** A JSON file describes one run; comparisons, such as direct summation against Barnes-Hut, are made by running several files and comparing their CSV tables. Parameter sweeps are not yet expressed in the file format.
+- **The whole log is held in memory** until the run ends, at $8\,(n_\text{frames}+1)(7+3N)$ bytes; 1000 frames of $10^4$ bodies take about 240 MB. The CSV file is correspondingly large (roughly two to three times the size in memory, since every value is written as text).
+- **The plotter is started through the system shell.** This has been tested on macOS and Linux; on Windows the quoting follows `cmd.exe` rules but is untested.
+- **Plots draw at most a few dozen orbits legibly.** For large $N$, `max_bodies` or `highlight` should be used, and the grey dots of the final positions become the main view of the system.
 
 ---
 
 ## References
 
 - Aarseth, S. J., Hénon, M. and Wielen, R. (1974) A comparison of numerical methods for the study of star cluster dynamics. *Astronomy and Astrophysics*, 37, 183–187.
+- Barnes, J. and Hut, P. (1986) A hierarchical $\mathcal{O}(N\log N)$ force-calculation algorithm. *Nature*, 324, 446–449.
+- Chenciner, A. and Montgomery, R. (2000) A remarkable periodic solution of the three-body problem in the case of equal masses. *Annals of Mathematics*, 152(3), 881–901.
 - Forest, E. and Ruth, R. D. (1990) Fourth-order symplectic integration. *Physica D*, 43(1), 105–117.
 - Kutta, W. (1901) Beitrag zur näherungsweisen Integration totaler Differentialgleichungen. *Zeitschrift für Mathematik und Physik*, 46, 435–453.
-- Barnes, J. and Hut, P. (1986) A hierarchical $\mathcal{O}(N\log N)$ force-calculation algorithm. *Nature*, 324, 446–449.
+- Moore, C. (1993) Braids in classical dynamics. *Physical Review Letters*, 70(24), 3675–3679.
 - Plummer, H. C. (1911) On the problem of distribution in globular star clusters. *Monthly Notices of the Royal Astronomical Society*, 71, 460–470.
 - Runge, C. (1895) Ueber die numerische Auflösung von Differentialgleichungen. *Mathematische Annalen*, 46, 167–178.
 - Salmon, J. K. and Warren, M. S. (1994) Skeletons from the treecode closet. *Journal of Computational Physics*, 111(1), 136–155.

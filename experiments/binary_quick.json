@@ -1,0 +1,15 @@
+{
+  "_comment": "The smallest useful experiment: only the four required keys plus a plot selection. Everything else takes its default (seed 256, G = 1, no softening, direct summation, results/binary_quick/).",
+  "name": "Quick test: equal-mass binary",
+  "integrator": "L2",
+  "time": {"duration": 1.0, "n_steps": 1000, "n_frames": 100},
+  "bodies": {
+    "type": "explicit",
+    "centre_of_mass_frame": true,
+    "list": [
+      {"m": 1.0, "r": [-0.5, 0.0, 0.0], "v": [0.0, -0.5, 0.0]},
+      {"m": 1.0, "r": [0.5, 0.0, 0.0], "v": [0.0, 0.5, 0.0]}
+    ]
+  },
+  "plots": {"orbit_3d": false}
+}
