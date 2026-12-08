@@ -25,7 +25,7 @@ namespace json {
                                           : std::format("{}:{}:{}: invalid JSON: {}", file, line, column, message)),
           message(message), line(line), column(column) {}
 
-    // ── Value ────────────────────────────────────────────────────────────────────────────────────
+    // Value
 
     Value Value::array() {
         Value v;
@@ -120,7 +120,7 @@ namespace json {
         return *this;
     }
 
-    // ── Parser ───────────────────────────────────────────────────────────────────────────────────
+    // Parser
 
     /// @brief Recursive-descent parser over one document; tracks the position for error messages
     class Parser {
@@ -418,7 +418,7 @@ namespace json {
         }
     }
 
-    // ── Writer ───────────────────────────────────────────────────────────────────────────────────
+    // Writer
 
     static void write_string(std::string& out, std::string_view s) {
         out += '"';

@@ -6,7 +6,7 @@
   "G": 1.0,
   "softening": 0.05,
   "integrator": "VV4",
-  "force": {"method": "barnes_hut", "theta": 0.5},
+  "force": {"method": "barnes_hut", "theta":  0.5},
   "time": {
     "_comment": "unit = Henon crossing time 2 sqrt(2)",
     "duration": 2,
