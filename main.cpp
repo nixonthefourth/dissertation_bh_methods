@@ -1,3 +1,7 @@
+//
+// Created by Mykyta Khomiakov on 19/11/2026.
+//
+
 #include <algorithm>
 #include <exception>
 #include <filesystem>
