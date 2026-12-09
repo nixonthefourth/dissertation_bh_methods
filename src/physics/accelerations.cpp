@@ -11,7 +11,7 @@
 
 namespace physics {
     namespace {
-        /// @brief True if the memory of the two arrays overlaps (std::less gives a total order on pointers)
+        /// @brief True if memory of two arrays overlaps
         bool overlaps(std::span<const double> a, std::span<const double> b) {
             if (a.empty() || b.empty()) {
                 return false;
@@ -33,16 +33,12 @@ namespace physics {
         }
     }
 
-    /// @brief Softened gravitational acceleration of every body by direct summation (SoA kernel)
+    /// @brief Softened gravitational acceleration of every body by direct summation
     /// @param G Constant of gravitational attraction
     /// @param r Displacements of the N bodies, as three arrays x, y, z
     /// @param m Masses of the N bodies
-    /// @param e Softening factor to prevent division by zero if bodies get too close
-    /// @param out Output view of size N; out[i] = -G sum_{j != i} m_j r_ij / (|r_ij|^2 + e^2)^(3/2) (Eq. (4))
-    /// @details Each unique pair (i < j) is evaluated once and applied to both bodies (Newton's third
-    ///          law). This is the hot loop, so it works on raw pointers to the component arrays: the
-    ///          compiler then sees plain contiguous double arrays and can keep the body i values in
-    ///          registers for the whole inner loop.
+    /// @param e Softening factor to prevent division by zero if bodies get too close and collide
+    /// @param out Output view of size N
     void acc(double G, soa::ConstVec3Span r, std::span<const double> m, double e, soa::Vec3Span out) {
         const std::size_t N = r.size();
         if (m.size() != N) {
@@ -73,7 +69,7 @@ namespace physics {
         // Sigma operation over every unique pair
         for (std::size_t i = 0; i < N; ++i) {
             const double x_i = x[i], y_i = y[i], z_i = z[i], m_i = mass[i];
-            double a_x = 0.0, a_y = 0.0, a_z = 0.0;     // accumulated locally, written back once per i
+            double a_x = 0.0, a_y = 0.0, a_z = 0.0; // accumulated locally, written back once per i
 
             for (std::size_t j = i + 1; j < N; ++j) {
                 // Displacement from j to i
@@ -81,7 +77,7 @@ namespace physics {
                 const double r_y = y_i - y[j];
                 const double r_z = z_i - z[j];
 
-                // Softened distance squared, and 1 / (|r_ij|^2 + e^2)^(3/2) without std::pow
+                // Softened distance squared
                 const double s = r_x * r_x + r_y * r_y + r_z * r_z + e2;
                 const double inv_denominator = 1.0 / (s * std::sqrt(s));
 
@@ -107,18 +103,19 @@ namespace physics {
         soa::scale(out, -G);
     }
 
+
     /// @brief Computes the accelerations of a system into a separate output view
     /// @param G Constant of gravitational attraction
-    /// @param bodies The system of stellar bodies (displacements and masses are read)
+    /// @param bodies Bodies
     /// @param e Softening factor
-    /// @param out Output view of size N, which must not be a view of the displacements or masses
+    /// @param out Output view of size N, which can't absolutely be a view of the displacements or masses
     void acc(double G, const Object& bodies, double e, soa::Vec3Span out) {
         acc(G, bodies.displacement(), bodies.mass, e, out);
     }
 
-    /// @brief Computes the accelerations and stores them in the system's ax, ay, az
+    /// @brief Computes the accelerations and stores them in the system's ax, ay, az blocks
     /// @param G Constant of gravitational attraction
-    /// @param bodies The system of stellar bodies
+    /// @param bodies The bodies
     /// @param e Softening factor
     void acc(double G, Object& bodies, double e) {
         acc(G, std::as_const(bodies), e, bodies.acceleration());

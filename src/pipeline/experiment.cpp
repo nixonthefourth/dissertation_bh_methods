@@ -1,3 +1,7 @@
+//
+// Created by Mykyta Khomiakov on 4/12/2026.
+//
+
 #include "pipeline/experiment.h++"
 
 #include <algorithm>
@@ -12,12 +16,10 @@ namespace pipeline {
     namespace {
 
         // Schema checking
-        // The same rules as the notebook's check_block: a block is a JSON object whose keys are either
-        // required or optional; "_" keys are annotations; anything else is an error.
-
         using Keys = std::initializer_list<std::string_view>;
 
-        /// @brief Short form of a value for error messages, e.g. -1, "abc", [1, 2]
+        /// @brief Short form of a value for error messages
+        /// @param v The value in question
         std::string show(const json::Value& v) {
             std::string s = json::dump(v, 0);
             if (s.size() > 60) {
@@ -27,6 +29,7 @@ namespace pipeline {
         }
 
         /// @brief "a, b, c"
+        /// @param items The items in question
         std::string join(const std::vector<std::string>& items) {
             std::string out;
             for (const std::string& item : items) {
@@ -42,7 +45,7 @@ namespace pipeline {
 
         /// @brief Checks one block against its schema
         /// @param block The value read from the file
-        /// @param where Name of the block for error messages ("time", "bodies.list[2]", ...)
+        /// @param where Name of the block for error messages
         /// @param required Keys that must be present
         /// @param optional Keys that may be present (their defaults are set by the caller)
         /// @param ignore Keys that are allowed but handled elsewhere (e.g. "type" of the bodies block)
@@ -80,11 +83,15 @@ namespace pipeline {
             }
         }
 
-        /// @brief Optional member: nullptr if the key is absent
+        /// @brief Optional member. nullptr if the key is absent
         const json::Value* opt(const json::Value& block, std::string_view key) {
             return block.find(key);
         }
 
+        /// @brief Positive number check
+        /// @param v Value in question
+        /// @param where Block
+        /// @return Returns the positive number
         double positive(const json::Value& v, const std::string& where) {
             if (!v.is_number() || !(v.as_number() > 0.0)) {
                 fail(std::format("'{}' must be a positive number, got {}", where, show(v)));
@@ -92,6 +99,10 @@ namespace pipeline {
             return v.as_number();
         }
 
+        /// @brief Negative number check
+        /// @param v Value in question
+        /// @param where Block
+        /// @return Returns the negative number
         double non_negative(const json::Value& v, const std::string& where) {
             if (!v.is_number() || !(v.as_number() >= 0.0)) {
                 fail(std::format("'{}' must be a non-negative number, got {}", where, show(v)));
@@ -99,7 +110,7 @@ namespace pipeline {
             return v.as_number();
         }
 
-        /// @brief A whole number written without a decimal point (3000, not 3000.0), positive unless zero_ok
+        /// @brief A whole number written without a decimal point (3000, not 3000.0 for example), positive unless zero_ok
         std::size_t integer(const json::Value& v, const std::string& where, bool zero_ok = false) {
             const double minimum = zero_ok ? 0.0 : 1.0;
             if (!v.is_integer() || v.as_number() < minimum || v.as_number() > 9.0e15) {
@@ -108,6 +119,10 @@ namespace pipeline {
             return static_cast<std::size_t>(v.as_number());
         }
 
+        /// @brief Boolean check
+        /// @param v Value in question
+        /// @param where Location
+        /// @return Returns the checked value
         bool boolean(const json::Value& v, const std::string& where) {
             if (!v.is_bool()) {
                 fail(std::format("'{}' must be true or false, got {}", where, show(v)));
@@ -115,6 +130,10 @@ namespace pipeline {
             return v.as_bool();
         }
 
+        /// @brief String check
+        /// @param v Value in question
+        /// @param where Location
+        /// @return Returns the checked value
         std::string string(const json::Value& v, const std::string& where) {
             if (!v.is_string()) {
                 fail(std::format("'{}' must be a string, got {}", where, show(v)));
@@ -135,8 +154,11 @@ namespace pipeline {
             return {v.at(0).as_number(), v.at(1).as_number(), v.at(2).as_number()};
         }
 
-        // ── Blocks ───────────────────────────────────────────────────────────────────────────────
+        // Blocks
 
+        /// @brief Loads the experiment's integrator schedule
+        /// @param v The integrator
+        /// @return Returns the integrator schedule (could be 1 as well, if there is no hot-swap routine)
         std::vector<std::string> load_schedule(const json::Value& v) {
             std::vector<std::string> schedule;
             if (v.is_string()) {
@@ -160,6 +182,9 @@ namespace pipeline {
             return schedule;
         }
 
+        /// @brief Force routine loader
+        /// @param v The foruce routine
+        /// @return Returns the force routine, which is either direct summation or monopole BH tree
         ForceConfig load_force(const json::Value& v) {
             ForceConfig force;
             if (!v.is_object()) {
@@ -181,6 +206,10 @@ namespace pipeline {
             return force;
         }
 
+        /// @brief Load time
+        /// @param v Value of the time integration
+        /// @param n_segments Segments in case the routine uses hot-swap schedule
+        /// @retun Returns the time setting
         TimeConfig load_time(const json::Value& v, std::size_t n_segments) {
             check_block(v, "time", {"duration", "n_steps", "n_frames"}, {"unit", "unit_name"});
 
@@ -208,6 +237,9 @@ namespace pipeline {
             return tm;
         }
 
+        /// @brief Loads the system of bodies
+        /// @param v The generation routine of bodies (either explicit that lists all bodies' parameter manually or procedural)
+        /// @return Returns the body config
         BodiesConfig load_bodies(const json::Value& v) {
             if (!v.is_object()) {
                 fail(std::format("'bodies' must be a JSON object with a \"type\" key, got {}", json::type_name(v.type())));
@@ -268,6 +300,9 @@ namespace pipeline {
             return b;
         }
 
+        /// @brief Loading plotting parameters
+        /// @param v Parameters of the configuration
+        /// @return Returns the loaded plotting parameters
         PlotConfig load_plots(const json::Value& v) {
             check_block(v, "plots", {},
                         {"enabled", "orbit_3d", "orbit_2d", "h_rel", "p_rel", "l_rel", "max_bodies", "highlight",
@@ -306,8 +341,8 @@ namespace pipeline {
                 }
             }
 
-            // highlight: null, or a non-empty list of body numbers counted from 1 (the upper bound is
-            // checked by the runtime once N is known)
+            // null, or a non-empty list of body numbers counted starting from 1 (the upper bound is
+            // checked by the runtime once N is known for certain)
             if (const auto* x = opt(v, "highlight"); x && !x->is_null()) {
                 if (!x->is_array() || x->size() == 0) {
                     fail(std::format("'plots.highlight' must be null or a non-empty list of body numbers, got {}", show(*x)));
@@ -328,6 +363,9 @@ namespace pipeline {
             return p;
         }
 
+        /// @brief Load reporting
+        /// @param v Parameters
+        /// @return Returns the report config
         ReportConfig load_report(const json::Value& v) {
             check_block(v, "report", {}, {"closure"});
             ReportConfig r;
@@ -335,6 +373,9 @@ namespace pipeline {
             return r;
         }
 
+        /// @brief Load output
+        /// @param v Parameters of the output (directories for example)
+        /// @returns Returns the loaded config
         OutputConfig load_output(const json::Value& v) {
             check_block(v, "output", {}, {"csv", "plot_dir", "python", "plotter"});
             OutputConfig o;
@@ -356,6 +397,9 @@ namespace pipeline {
             return o;
         }
 
+        /// @brief Finally, load the whole experiment config
+        /// @param root Root block
+        /// @param source Shows where the file lives
         Experiment load(const json::Value& root, const std::filesystem::path& source) {
             check_block(root, "experiment", {"name", "integrator", "time", "bodies"},
                         {"description", "seed", "G", "softening", "force", "plots", "report", "output"});
@@ -380,6 +424,11 @@ namespace pipeline {
         }
     }
 
+    /// @brief Reads, checks and completes an experiment file
+    /// @param path The JSON file itself
+    /// @throws ExperimentError Error with a message that names the guilty
+    ///         file and the key
+    /// @return Returns the experiment with all defaults and derived quantities filled in
     Experiment load_experiment(const json::Value& root, const std::filesystem::path& source) {
         try {
             return load(root, source);
@@ -389,14 +438,22 @@ namespace pipeline {
         }
     }
 
+    /// @brief Checks and completes an experiment given as a JSON value
+    /// @param root The experiment object
+    /// @param source Name used in error messages and stored in Experiment::source
+    /// @return Returns the experiment with all defaults and derived quantities filled in
     Experiment load_experiment(const std::filesystem::path& path) {
         return load_experiment(json::parse_file(path), path);
     }
 
+    /// @brief Name of a force method as written in the JSON file
+    /// @param method Force method, which is either direct or barnes-hut
     std::string_view force_method_name(ForceMethod method) {
         return method == ForceMethod::direct ? "direct" : "barnes_hut";
     }
 
+    /// @brief System generation types
+    /// @param type System generation mechanism, which could be explicit, plummer or random_sphere
     std::string_view bodies_type_name(BodiesType type) {
         switch (type) {
             case BodiesType::explicit_list: return "explicit";
@@ -406,6 +463,8 @@ namespace pipeline {
         return "unknown";
     }
 
+    /// @brief The resolved plot settings as a JSON object
+    /// @plots The plots themselves
     json::Value plots_to_json(const PlotConfig& p) {
         json::Value planes = json::Value::array();
         for (const std::string& plane : p.orbit_2d) planes.push_back(plane);

@@ -12,16 +12,15 @@
 
 #include "Vec3.h++"
 
-/// @brief Helpers for processing vector quantities stored as Structure of Arrays (SoA)
+/// @brief Helpers for processing vector quantities stored as Structure of Arrays
 /// @details A vector quantity of N bodies (displacement, velocity, acceleration) is stored as three
 ///          separate arrays x[0..N), y[0..N), z[0..N). Writing three loops by hand for every operation
-///          is easy to get wrong (e.g. a stray "vy" in the z loop), so the helpers below take care of
-///          the three axes in one place:
+///          tedious, so the helpers below take care of  the three axes in one place:
 ///            - Vec3Span / ConstVec3Span bundle the three arrays of one quantity into a single view,
 ///            - operator[] / set / add / sub read and write one body as a Vec3,
 ///            - per_axis() runs the same code once per axis,
-///            - bulk operations (axpy, scale, fill, translate, weighted sums, ...) are built on per_axis.
-///          Views do not own memory: they stay valid as long as the arrays are not resized.
+///            - bulk operations are built on per_axis.
+///          Views do not own memory by the way, they stay valid as long as the arrays are not resized.
 namespace soa {
 
     /// @brief Read-only view of a vector quantity stored as three arrays x, y, z
@@ -68,8 +67,7 @@ namespace soa {
         void sub(std::size_t i, const Vec3& v) const { x[i] -= v.x; y[i] -= v.y; z[i] -= v.z; }
     };
 
-    /// @brief Owning SoA buffer of N vectors, for scratch storage such as the old accelerations of
-    ///        the Velocity Verlet step (allocate once, reuse every step)
+    /// @brief Owning SoA buffer of N vectors
     struct Vec3Array {
         std::vector<double> x, y, z;
 
@@ -88,11 +86,7 @@ namespace soa {
 
     /// @brief Runs f once per axis
     /// @details f is called three times: with the x arrays of all spans, then the y arrays, then the
-    ///          z arrays. Code written inside f therefore deals with ONE axis only and cannot mix them.
-    ///          Example (r += h v for all bodies):
-    ///              soa::per_axis([h](std::span<double> r, std::span<const double> v) {
-    ///                  for (std::size_t i = 0; i < r.size(); ++i) r[i] += h * v[i];
-    ///              }, displacement, ConstVec3Span(velocity));
+    ///          z arrays. Code written inside f therefore deals with one axis only and cannot mix them.
     template <class F, class... Spans>
     void per_axis(F&& f, const Spans&... spans) {
         f(spans.x...);
@@ -100,7 +94,7 @@ namespace soa {
         f(spans.z...);
     }
 
-    /// @brief y += k * x for every body (the update used by r += v h and v += a h)
+    /// @brief y += k * x for every body
     inline void axpy(Vec3Span y, double k, ConstVec3Span x) {
         assert(y.size() == x.size());
         per_axis([k](std::span<double> yc, std::span<const double> xc) {
@@ -119,21 +113,21 @@ namespace soa {
         }, v);
     }
 
-    /// @brief Sets every body to the same vector (e.g. fill(acceleration, {}) for zero)
+    /// @brief Sets every body to the same vector
     inline void fill(Vec3Span v, const Vec3& value) {
         for (std::size_t i = 0; i < v.size(); ++i) {
             v.set(i, value);
         }
     }
 
-    /// @brief Adds the same offset to every body (e.g. translate(displacement, -r_cm))
+    /// @brief Adds the same offset to every body
     inline void translate(Vec3Span v, const Vec3& offset) {
         for (std::size_t i = 0; i < v.size(); ++i) {
             v.add(i, offset);
         }
     }
 
-    /// @brief dst = src for every body (the views must have the same size)
+    /// @brief dst = src for every body
     inline void copy(ConstVec3Span src, Vec3Span dst) {
         assert(src.size() == dst.size());
         per_axis([](std::span<const double> s, std::span<double> d) {
@@ -143,7 +137,7 @@ namespace soa {
         }, src, dst);
     }
 
-    /// @brief sum_i v_i
+    /// @brief Summation, pretty self-explanatory
     inline Vec3 sum(ConstVec3Span v) {
         Vec3 total{};
         for (std::size_t i = 0; i < v.size(); ++i) {
@@ -152,7 +146,7 @@ namespace soa {
         return total;
     }
 
-    /// @brief sum_i w_i v_i (e.g. total momentum with w = masses and v = velocities)
+    /// @brief Weighted Sum
     inline Vec3 weighted_sum(ConstVec3Span v, std::span<const double> w) {
         assert(v.size() == w.size());
         Vec3 total{};
@@ -162,7 +156,7 @@ namespace soa {
         return total;
     }
 
-    /// @brief sum_i w_i |v_i|^2 (e.g. twice the kinetic energy with w = masses and v = velocities)
+    /// @brief Weighted Normalised Square Sum
     inline double weighted_norm_sq(ConstVec3Span v, std::span<const double> w) {
         assert(v.size() == w.size());
         double total = 0.0;
@@ -172,7 +166,7 @@ namespace soa {
         return total;
     }
 
-    /// @brief sum_i w_i (a_i x b_i) (e.g. total angular momentum with w = masses, a = r, b = v)
+    /// @brief Weighted cross product summation
     inline Vec3 weighted_cross_sum(ConstVec3Span a, ConstVec3Span b, std::span<const double> w) {
         assert(a.size() == b.size() && b.size() == w.size());
         Vec3 total{};

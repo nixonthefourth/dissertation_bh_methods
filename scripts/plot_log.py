@@ -1,28 +1,4 @@
 #!/usr/bin/env python3
-"""
-Plotter for the C++ N-body framework (port of the notebook's plot_log, cell "Loggers and Plotters").
-
-The C++ program writes three files per run, side by side:
-    <stem>.csv            the log table, one row per stored frame:
-                          t | H | P_abs | L_abs | H_rel | P_rel | L_rel | x_1 | y_1 | z_1 | ... | x_N | y_N | z_N
-    <stem>_segments.csv   the integrator segments (row, t, label), one line per integrator of the schedule
-    <stem>_meta.json      the run description: experiment name, time unit, title, segments, output folder
-                          and the complete, checked "plots" block of the experiment file
-
-and then calls
-    python3 scripts/plot_log.py <stem>_meta.json
-
-The meta file is the single source of the plot settings, so every option is controlled from the
-experiment JSON. The script can also be run by hand, on a meta file or directly on a CSV file (it then
-looks for <stem>_meta.json and <stem>_segments.csv next to it and falls back on the defaults below).
-Command-line options override the meta file:
-
-    python3 scripts/plot_log.py results/figure_eight/figure_eight_meta.json
-    python3 scripts/plot_log.py results/figure_eight/figure_eight.csv --format pdf --separate
-    python3 scripts/plot_log.py results/plummer_barnes_hut/plummer_barnes_hut_meta.json --show
-
-Requires NumPy and Matplotlib.
-"""
 
 import argparse
 import csv
@@ -31,7 +7,6 @@ import os
 import sys
 import textwrap
 from pathlib import Path
-
 import numpy as np
 
 # Names of the scalar columns of the log table; the displacement columns x_k, y_k, z_k follow them
@@ -49,7 +24,7 @@ SCALAR_COLUMNS = ["t", "H", "P_abs", "L_abs", "H_rel", "P_rel", "L_rel"]
 #   separate – also save every panel as a file of its own
 #   show – open an interactive window after saving
 #   title – figure title (None: the title from the meta file)
-#   width, row_height – figure width and height of each row of panels, in inches
+#   width, row_height – figure width and height of each row of panels in inches
 PLOT_DEFAULTS = {
     "orbit_3d": True,
     "orbit_2d": ["xy"],
@@ -72,7 +47,6 @@ PLOT_DEFAULTS = {
 PLANES = {"xy": (0, 1), "xz": (0, 2), "yz": (1, 2)}
 
 # Conservation panels: (option key / column name, y label, panel title, colour)
-# P_ref and L_ref are |P_0| and |L_0|, or the characteristic momenta when the initial momentum is zero.
 ERROR_PANELS = [
     ("H_rel", r"$H_{rel}=|H_n-H_0|/|H_0|$", "Relative Hamiltonian drift", "tab:blue"),
     ("P_rel", r"$P_{rel}=|\hat{P}_n-\hat{P}_0|/P_{ref}$", "Relative linear momentum error", "tab:green"),
@@ -83,7 +57,7 @@ ERROR_PANELS = [
 # Reading a run
 
 class Run:
-    """One finished run: the log table, its segments and its description."""
+    """One finished run"""
 
     def __init__(self, csv_path, meta=None, segments=None):
         self.csv_path = Path(csv_path)
@@ -103,11 +77,11 @@ class Run:
         self.segments = segments if segments is not None else []      # [(first row, label), ...]
 
     def column(self, name):
-        """One column by name, e.g. run.column("H_rel")"""
+        """One column by name"""
         return self.table[:, self.index[name]]
 
     def trajectories(self):
-        """Trajectories in the (body, frame, coordinate) layout of the notebook: shape (N, rows, 3)"""
+        """Trajectories"""
         flat = self.table[:, len(SCALAR_COLUMNS):]
         return flat.reshape(self.n_rows, self.N, 3).transpose(1, 0, 2)
 
@@ -152,8 +126,8 @@ def load_run(target):
 def choose_bodies(traj, opts):
     """
     Choose which bodies are drawn as orbits.
-    With few bodies all of them are drawn. With many, the plot would be unreadable, so the max_bodies bodies
-    that stay closest to the origin over the whole run are chosen: they remain inside the plotted box,
+    With few bodies all of them are drawn. With many, the plot would be unreadable, so the bodies
+    that stay closest to the origin over the whole run are chosen. They remain inside the plotted box,
     whereas escapers would stretch the axes and squash everything else. The choice is deterministic.
     """
     N = traj.shape[0]
@@ -166,7 +140,7 @@ def choose_bodies(traj, opts):
 
 
 class Scene:
-    """Everything the panels share: trajectories, the chosen bodies, their colours and the axis limits."""
+    """Everything the panels share.Ttrajectories, the chosen bodies, their colours and the axis limits."""
 
     def __init__(self, run, opts, t_unit, t_unit_name, plt):
         self.run, self.opts, self.plt = run, opts, plt
@@ -175,7 +149,7 @@ class Scene:
         self.shown = choose_bodies(self.traj, opts)
         self.t_axis = run.column("t") / t_unit
 
-        # One colour per drawn body. Bodies that share an orbit (e.g. the figure-eight) would hide one another
+        # One colour per drawn body. Bodies that share an orbit would hide one another
         # behind lines of equal width, so with up to five bodies the widths decrease from the first body to the
         # last, keeping every trajectory visible as a band inside the previous one.
         n = len(self.shown)
@@ -197,7 +171,7 @@ class Scene:
             ax.legend(fontsize=8, loc="upper left")
 
     def orbit_3d(self, fig, spec):
-        """3D view: the end markers (o) lie on top of the start markers (x) for a periodic orbit"""
+        """3D view. The end markers (o) lie on top of the start markers (x) for a periodic orbit"""
         ax = fig.add_subplot(*spec, projection="3d")
         if self.draw_rest:
             ax.scatter(*self.final[self.inside].T, color="grey", s=6, alpha=0.5, label="all bodies (final)")
@@ -239,8 +213,7 @@ class Scene:
 
     def error(self, fig, spec, panel):
         """
-        Conservation panel. The floor of 1e-18 only keeps exact zeros (e.g. at t = 0) drawable on a
-        logarithmic axis, as in Experiments 1 to 3.
+        Conservation panel. The floor of 1e-18 only keeps exact zeros drawable on a logarithmic axis.
         """
         key, ylabel, name, colour = panel
         ax = fig.add_subplot(*spec)
@@ -257,7 +230,7 @@ class Scene:
             ax.plot(self.t_axis, values, color=colour, lw=1.2)
             ax.grid(alpha=0.3)
 
-        # Hot-swap schedules: shade every integrator segment and name it at the top of the panel
+        # Hot-swap schedules, which shades every integrator segment
         segments = self.run.segments
         if len(segments) > 1:
             bounds = [row for row, _ in segments] + [self.run.n_rows - 1]
@@ -274,7 +247,7 @@ class Scene:
 
 
 def panel_rows(opts):
-    """Panels of the two rows: orbit views on top, conservation errors underneath (as in Experiment 1)"""
+    """Panels of the two rows, orbit views on top, conservation errors underneath"""
     orbit_panels = (["3d"] if opts["orbit_3d"] else []) + list(opts["orbit_2d"] or [])
     error_panels = [p for p in ERROR_PANELS if opts[p[0].lower()]]
     return [panels for panels in (orbit_panels, error_panels) if panels]
@@ -289,7 +262,7 @@ def draw(scene, fig, spec, panel):
 
 
 def panel_name(panel):
-    """File-name suffix of a panel: orbit_3d, orbit_xy, h_rel, ..."""
+    """File-name suffix of a panel"""
     if panel == "3d":
         return "orbit_3d"
     if panel in PLANES:
@@ -299,8 +272,8 @@ def panel_name(panel):
 
 def plot_combined(scene, rows, title):
     """
-    The figure of the notebook's plot_log: each row is a sub-figure with its own number of columns, so that
-    e.g. one 3D view and two projections on top can sit above three conservation panels underneath.
+    Each row is a sub-figure with its own number of columns, so that
+    one 3D view and two projections on top can sit above three conservation panels underneath.
     """
     plt, opts = scene.plt, scene.opts
     fig = plt.figure(figsize=(opts["width"], opts["row_height"] * len(rows)), layout="constrained")
@@ -363,7 +336,7 @@ def main(argv=None):
         print(f"plot_log: 'highlight' must list body numbers between 1 and {run.N}", file=sys.stderr)
         return 1
 
-    # The interactive backend is only needed for --show; Agg works without a display (e.g. over SSH)
+    # The interactive backend is only needed for --show; Agg works without a display
     try:
         import matplotlib
         if not opts["show"]:
@@ -407,7 +380,7 @@ def main(argv=None):
             path = out_dir / f"{stem}_{name}.{opts['format']}"
             fig.savefig(path, **save)
             print(f"plot_log: saved {path}")
-            plt.close(fig)     # only the combined figure is shown interactively
+            plt.close(fig) # only the combined figure is shown interactively
 
     if opts["show"]:
         plt.show()

@@ -21,8 +21,9 @@ namespace data_analysis {
     /// @param e The softening factor. It is stored in the log and reused for every later frame, so that H is
     ///          always evaluated with the same softening as the forces.
     /// @param objects A list of bodies
-    /// @param n_frames Number of frames to log after the initial state; the table therefore has n_frames + 1 rows
-    /// @param t Simulated time of the initial state
+    /// @param n_frames Number of frames to log after the initial state; the table therefore has a structure of
+    ///                 n_frames + 1 rows
+    /// @param t Simulated time
     /// @throws std::invalid_argument if H_0 = 0 (the relative Hamiltonian error would be undefined)
     /// @return Returns the new log with row 0 already written
     Log init_log(double G, double e, const Object& objects, std::size_t n_frames, double t) {
@@ -31,11 +32,11 @@ namespace data_analysis {
         // Absolute Conservation References
         // The state at t = 0 is the reference for every relative error. If P_0 or L_0 is exactly
         // zero (as in a centre-of-mass frame), p_rel and l_rel fall back on the characteristic size
-        // of the individual momenta, p_scale and l_scale, which are therefore stored as well.
+        // of the individual momenta, p_scale and l_scale, that are stored as well.
         const verify::ConservationState HPL = verify::conservation_state(objects, G, e);
 
-        // A relative energy error is undefined for H_0 = 0 (e.g. an exactly parabolic system), since
-        // h_rel divides by |H_0|. It is caught here rather than producing a column of infinities.
+        // A relative energy error is undefined for H_0 = 0 (hypothetically an exactly parabolic system), since
+        // h_rel divides by |H_0|. It is caught here rather than producing a garbage column of infinities.
         if (std::abs(HPL.H) == 0) {
             throw std::invalid_argument("H_0 = 0: the relative Hamiltonian error |H_n - H_0| / |H_0| is undefined");
         }
@@ -54,7 +55,6 @@ namespace data_analysis {
             log.columns.push_back("z_" + std::to_string(k + 1));
         }
 
-        // Column name -> column number
         for (std::size_t c = 0; c < log.columns.size(); ++c) {
             log.index.emplace(log.columns[c], c);
         }
@@ -71,14 +71,15 @@ namespace data_analysis {
         log.P_scale = verify::p_scale(objects);
         log.L_scale = verify::l_scale(objects);
 
-        log_state(log, objects, t);     // row 0: relative errors are zero by definition
+        log_state(log, objects, t);
 
         return log;
     }
 
+
     /// @brief Record the current state of the system as the next row of the table.
     /// @param log The log created by init_log
-    /// @param objects A list of bodies (the state to be logged)
+    /// @param objects A list of bodies (the state itself that will be logged)
     /// @param t Simulated time of the state
     /// @throws std::out_of_range if the log is full
     /// @throws std::invalid_argument if the number of bodies differs from the one the log was created for
@@ -92,7 +93,7 @@ namespace data_analysis {
                                                     log.N, objects.size()));
         }
 
-        // Absolute conserved quantities, evaluated with the EXACT pair sums of the conservation helpers
+        // Absolute conserved quantities, evaluated with the exact pair sums of the conservation helpers
         // (never with the tree), so that runs with different force routines are judged on the true H
         const verify::ConservationState HPL = verify::conservation_state(objects, log.G, log.e);
 
@@ -103,7 +104,7 @@ namespace data_analysis {
 
         double* out = log.table.data() + row * log.n_columns();
 
-        // Scalar part of the row (same order as log_scalar_columns)
+        // Scalar part of the row (same order as log_scalar_columns btw)
         out[0] = t;
         out[1] = HPL.H;
         out[2] = norm(HPL.P);
@@ -112,7 +113,7 @@ namespace data_analysis {
         out[5] = p_r;
         out[6] = l_r;
 
-        // Displacements: x_1, y_1, z_1, x_2, ... (body-major order, as in the notebook)
+        // Displacements: x_1, y_1, z_1, x_2, ... (body-major order)
         double* r = out + n_scalar_columns;
         for (std::size_t k = 0; k < log.N; ++k) {
             r[3 * k + 0] = objects.dx[k];
@@ -123,27 +124,29 @@ namespace data_analysis {
         ++log.n_rows;
     }
 
-    /// @brief Mark the start of a new integrator segment (used by the hot-swap schedules).
+
+    /// @brief Mark the start of a new integrator segment (used for the hot-swap schedules).
     /// @param log The log created by init_log
-    /// @param label Name of the integrator that takes over (e.g. "VV4")
-    /// @details The segment starts at the LAST logged row: that row is the state handed over to the new integrator.
+    /// @param label Name of the integrator that takes over
+    /// @details The segment starts at the last logged row: that row is the state handed over to the new integrator.
     void log_segment(Log& log, std::string label) {
-        const std::size_t first_row = log.n_rows > 0 ? log.n_rows - 1 : 0;      // max(n_rows - 1, 0) without unsigned underflow
+        const std::size_t first_row = log.n_rows > 0 ? log.n_rows - 1 : 0;
         log.segments.emplace_back(first_row, std::move(label));
     }
 
-    /// @brief The rows written so far (a view, not a copy).
+
+    /// @brief The read-only rows written so far.
     /// @param log The log created by init_log
-    /// @details Row-major with a stride of log.n_columns(). Every accessor below works on this part only,
+    /// @details Row-major with a stride of log.n_columns(). Every acessing parameter below works on this part only,
     ///          so a log can be inspected even if the run was interrupted half-way.
     /// @return Returns a read-only span over the first n_rows rows
     std::span<const double> log_rows(const Log& log) {
         return std::span<const double>(log.table).first(log.n_rows * log.n_columns());
     }
 
-    /// @brief One column of the table by name, e.g. log_column(log, "H_rel")
+    /// @brief One column of the table by name
     /// @param log The log created by init_log
-    /// @param name Column name (see log.columns)
+    /// @param name Column name
     /// @details A column is strided in a row-major table, so unlike the notebook this returns a copy.
     /// @throws std::invalid_argument if the column does not exist
     /// @return Returns the values of the column over the rows written so far
@@ -165,10 +168,9 @@ namespace data_analysis {
         return column;
     }
 
-    /// @brief Trajectories of all bodies, in the layout used in Experiments 1 to 3
+    /// @brief Trajectories of all bodies
     /// @param log The log created by init_log
-    /// @details traj[k][f] is the displacement of body k (counted from 0) at frame f,
-    ///          the equivalent of the notebook's (N, rows, 3) array.
+    /// @details traj[k][f] is the displacement of a body k (counted from 0) at frame f
     /// @return Returns the trajectories over the rows written so far
     std::vector<std::vector<Vec3>> log_trajectories(const Log& log) {
         const std::size_t stride = log.n_columns();
@@ -185,7 +187,7 @@ namespace data_analysis {
         return traj;
     }
 
-    /// @brief Largest value ignoring NaNs (the equivalent of np.nanmax; NaN only if every value is NaN)
+    /// @brief Largest value ignoring NaNs
     static double nan_max(const std::vector<double>& values) {
         double m = std::numeric_limits<double>::quiet_NaN();
         for (const double v : values) {
@@ -194,7 +196,7 @@ namespace data_analysis {
         return m;
     }
 
-    /// @brief Short printed summary of a finished log (the same quantities that Experiments 1 to 3 print)
+    /// @brief Short printed summary of a finished log
     /// @param log The log created by init_log
     /// @param os Output stream (std::cout by default)
     /// @throws std::logic_error if no rows have been written
@@ -225,7 +227,7 @@ namespace data_analysis {
         return file;
     }
 
-    /// @brief Quotes a CSV field if it contains a comma, a quote or a line break (RFC 4180)
+    /// @brief Quotes a CSV field if it contains a comma, a quote or a line break
     static std::string csv_field(std::string_view s) {
         if (s.find_first_of(",\"\r\n") == std::string_view::npos) {
             return std::string(s);
@@ -239,13 +241,13 @@ namespace data_analysis {
         return quoted;
     }
 
-    /// @brief Write the rows logged so far to a CSV file, for the Python plotters.
+    /// @brief Write the rows logged so far to a CSV file so that Python plotters can access them
     /// @param log The log created by init_log
-    /// @param path Destination file, e.g. "results/plummer_vv4.csv". Missing parent folders are created
+    /// @param path Destination file. Missing parent folders are created
     ///             and an existing file is overwritten.
     /// @details The first line is the header (log.columns), followed by one line per logged row.
-    ///          "{}" formats a double in its shortest round-trip form, so the file reads back exactly.
-    ///          Segments, if any, go to "<stem>_segments.csv" with the columns row,t,label.
+    ///          "{}" formats a double in its shortest form, so the file reads back exactly.
+    ///          Occurring segments go to "<stem>_segments.csv" with the columns row,t,label.
     /// @throws std::runtime_error if a file cannot be opened or written
     void log_to_csv(const Log& log, const std::filesystem::path& path) {
         std::ofstream file = open_csv(path);
@@ -254,7 +256,7 @@ namespace data_analysis {
         const std::span<const double> rows = log_rows(log);
 
         // One line is built in a reusable buffer and written in one go, which is much faster than
-        // streaming every value separately with operator<< for large N
+        // streaming every value separately with << for large N
         std::string line;
 
         // Header

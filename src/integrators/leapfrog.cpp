@@ -9,25 +9,26 @@
 namespace integrators {
 
     /// @brief One second-order Leapfrog step in kick-drift-kick form
-    /// @param bodies The system of stellar bodies; on entry ax, ay, az must hold a(r_n)
+    /// @param bodies The system of stellar bodies
     /// @param G Constant of gravitational attraction
     /// @param e Softening factor
-    /// @param h Step size (may be negative)
-    /// @param force Force routine, see Force
+    /// @param h Step size
+    /// @param force Force routine
     void leapfrog_step(Object& bodies, double G, double e, double h, const Force& force) {
-        soa::axpy(bodies.velocity(), 0.5 * h, bodies.acceleration());       // kick:  v += h/2 a_n
-        soa::axpy(bodies.displacement(), h, bodies.velocity());             // drift: r += h v_{n+1/2}
-        force(G, bodies, e);    // a_{n+1} into ax, ay, az
-        soa::axpy(bodies.velocity(), 0.5 * h, bodies.acceleration());       // kick:  v += h/2 a_{n+1}
+        soa::axpy(bodies.velocity(), 0.5 * h, bodies.acceleration()); // kick:  v += h/2 a_n
+        soa::axpy(bodies.displacement(), h, bodies.velocity());  // drift: r += h v_{n+1/2}
+        force(G, bodies, e);
+        soa::axpy(bodies.velocity(), 0.5 * h, bodies.acceleration()); // kick:  v += h/2 a_{n+1}
     }
 
+
     /// @brief Advances a system by a number of second-order Leapfrog steps
-    /// @param bodies The system of stellar bodies (advanced in place)
+    /// @param bodies The system of stellar bodies
     /// @param G Constant of gravitational attraction
     /// @param e Softening factor
     /// @param h Step size
     /// @param steps Number of steps
-    /// @param force Force routine, see Force
+    /// @param force Force routine
     void leapfrog_run(Object& bodies, double G, double e, double h, std::size_t steps, const Force& force) {
         // Edge Case Handling
         if (!force) {

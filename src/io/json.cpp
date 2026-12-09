@@ -1,3 +1,7 @@
+//
+// Created by Mykyta Khomiakov on 04/12/2026.
+//
+
 #include "io/json.h++"
 
 #include <cmath>
@@ -8,6 +12,7 @@
 
 namespace json {
 
+    /// @brief Name of a type
     std::string_view type_name(Type type) {
         switch (type) {
             case Type::null: return "null";
@@ -20,6 +25,10 @@ namespace json {
         return "unknown";
     }
 
+    /// @brief Error raised for corrupt JSON text
+    /// @param message Description of the problem
+    /// @param line, column Position of the problem starting from 1
+    /// @param file Name of the file, if the text was read from one ("" otherwise)
     ParseError::ParseError(const std::string& message, std::size_t line, std::size_t column, const std::string& file)
         : std::runtime_error(file.empty() ? std::format("{}:{}: {}", line, column, message)
                                           : std::format("{}:{}:{}: invalid JSON: {}", file, line, column, message)),
@@ -27,25 +36,28 @@ namespace json {
 
     // Value
 
+    /// @brief An empty array, to be filled with push_back
     Value Value::array() {
         Value v;
         v.type_ = Type::array;
         return v;
     }
 
+    /// @brief An empty object, to be filled with set
     Value Value::object() {
         Value v;
         v.type_ = Type::object;
         return v;
     }
 
-    /// @brief Throws TypeError unless the value has the expected type
+    /// @brief Throws TypeError if not of the expected type
     static void expect(const Value& v, Type expected) {
         if (v.type() != expected) {
             throw TypeError(std::format("expected a JSON {}, got {}", type_name(expected), type_name(v.type())));
         }
     }
 
+    // Typed access where each throws TypeError if the value has a different type
     bool Value::as_bool() const {
         expect(*this, Type::boolean);
         return boolean_;
@@ -66,15 +78,18 @@ namespace json {
         return elements_;
     }
 
+    /// @brief Number of elements of an array or of members of an object (0 for any other type of course)
     std::size_t Value::size() const {
         return (type_ == Type::array || type_ == Type::object) ? elements_.size() : 0;
     }
 
+    /// @brief Keys of an object (throws TypeError if not an object)
     const std::vector<std::string>& Value::keys() const {
         expect(*this, Type::object);
         return keys_;
     }
 
+    /// @brief Member of an object by key, or nullptr if the key is absent (throws TypeError if not an object)
     const Value* Value::find(std::string_view key) const {
         expect(*this, Type::object);
         for (std::size_t k = 0; k < keys_.size(); ++k) {
@@ -85,6 +100,7 @@ namespace json {
         return nullptr;
     }
 
+    /// @brief Member of an object by key (throws std::out_of_range if absent)
     const Value& Value::at(std::string_view key) const {
         const Value* v = find(key);
         if (v == nullptr) {
@@ -93,6 +109,7 @@ namespace json {
         return *v;
     }
 
+    /// @brief Element of an array by index (throws std::out_of_range if out of bounds)
     const Value& Value::at(std::size_t i) const {
         expect(*this, Type::array);
         if (i >= elements_.size()) {
@@ -101,6 +118,8 @@ namespace json {
         return elements_[i];
     }
 
+    /// @brief Sets a member of an object, replacing an existing one with the same key
+    /// @return Returns *this, so that the calls can be chained
     Value& Value::set(std::string_view key, Value value) {
         expect(*this, Type::object);
         for (std::size_t k = 0; k < keys_.size(); ++k) {
@@ -114,6 +133,7 @@ namespace json {
         return *this;
     }
 
+    /// @brief Appends an element to an array
     Value& Value::push_back(Value value) {
         expect(*this, Type::array);
         elements_.push_back(std::move(value));
@@ -122,7 +142,7 @@ namespace json {
 
     // Parser
 
-    /// @brief Recursive-descent parser over one document; tracks the position for error messages
+    /// @brief Recursive parser
     class Parser {
         public:
             explicit Parser(std::string_view text) : text_(text) {}
@@ -138,7 +158,7 @@ namespace json {
             }
 
         private:
-            /// @brief Nesting limit: a malformed file such as "[[[[..." cannot exhaust the stack
+            /// @brief Nesting limit to prevent stack overflow issues
             static constexpr int max_nesting = 256;
 
             std::string_view text_;
@@ -270,7 +290,7 @@ namespace json {
                 }
             }
 
-            /// @brief Four hexadecimal digits of a \u escape
+            /// @brief Four hexadecimal digits of \u escape
             unsigned hex4() {
                 unsigned code = 0;
                 for (int k = 0; k < 4; ++k) {
@@ -401,10 +421,17 @@ namespace json {
             }
     };
 
+    /// @brief Parses JSON text
+    /// @param text The complete document
+    /// @throws ParseError with the line and column of the first problem
+    /// @return Returns the root value
     Value parse(std::string_view text) {
         return Parser(text).document();
     }
 
+    /// @brief Reads and parses a JSON file
+    /// @param path File to read
+    /// @return Returns the root value
     Value parse_file(const std::filesystem::path& path) {
         std::ifstream file(path, std::ios::in | std::ios::binary);
         if (!file) {
@@ -450,14 +477,15 @@ namespace json {
             std::format_to(std::back_inserter(out), "{}", static_cast<long long>(x));
         } else {
             const std::size_t start = out.size();
-            std::format_to(std::back_inserter(out), "{}", x);     // shortest round-trip form
-            // A whole number that was written as a fraction stays one (1.0, not 1), so that Python reads it
-            // back as a float and error messages show the value as it was written
+            std::format_to(std::back_inserter(out), "{}", x);
+            // A whole number that was written as a fraction stays like that, hence Python reads it
+            // back as a float and error messages show the value as it was truly written
             if (out.find_first_of(".eEn", start) == std::string::npos) {
                 out += ".0";
             }
         }
     }
+
 
     /// @brief True if v is an array of scalars only, which is written on one line
     static bool is_flat_array(const Value& v) {
@@ -521,12 +549,18 @@ namespace json {
         }
     }
 
+    /// @brief Serialises a value
+    /// @param value The value to write
+    /// @param indent Spaces per nesting level; 0 writes everything on one line
+    /// @return Returns the JSON text
     std::string dump(const Value& value, int indent) {
         std::string out;
         write_value(out, value, indent, 0);
         return out;
     }
 
+    /// @brief Writes a value to a file (missing parent folders are created, an existing file is overwritten)
+    /// @throws std::runtime_error if the file cannot be written
     void write_file(const Value& value, const std::filesystem::path& path, int indent) {
         if (path.has_parent_path()) {
             std::filesystem::create_directories(path.parent_path());

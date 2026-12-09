@@ -16,17 +16,17 @@
 
 namespace integrators {
 
-    /// @brief Call form shared by every *_run function: run(bodies, G, e, h, steps, force)
+    /// @brief Call form shared by every integrator runtime function
     using Run = void (*)(Object& bodies, double G, double e, double h, std::size_t steps, const Force& force);
 
-    /// @brief One entry of the integrator registry (port of the notebook's integrator_registry)
+    /// @brief One entry of the integrator registry
     struct IntegratorInfo {
-        std::string_view key;       // short name used in the JSON files and hot-swap schedules, e.g. "VV4"
-        std::string_view label;     // readable name, used in plot titles, e.g. "Velocity Verlet (4th)"
-        int order;                  // order of the global error, O(h^order)
-        bool symplectic;            // whether the scheme is symplectic
-        int force_evaluations;      // force evaluations per step (see the table in README Section 12.1)
-        Run run;                    // the *_run function
+        std::string_view key; // short name used in the JSON files and hot-swap schedules
+        std::string_view label; // name for the plot titles
+        int order; // order of the global error
+        bool symplectic; // whether the scheme is symplectic
+        int force_evaluations; // force evaluations per step
+        Run run; // the runtime function
     };
 
     /// @brief All six integrators under the keys of the notebook
@@ -35,26 +35,26 @@ namespace integrators {
     ///          schedule needs. A new integrator becomes available to the JSON files by adding one line here
     ///          (and enlarging the array).
     inline constexpr std::array<IntegratorInfo, 6> registry{{
-        {"L2",  "Leapfrog (2nd)",        2, true,  1, leapfrog_run},
-        {"FR4", "Forest-Ruth (4th)",     4, true,  3, fr4_run},
+        {"L2",  "Leapfrog (2nd)", 2, true,  1, leapfrog_run},
+        {"FR4", "Forest-Ruth (4th)", 4, true,  3, fr4_run},
         {"VV4", "Velocity Verlet (4th)", 4, true,  3, vv4_run},
-        {"FE1", "Forward Euler (1st)",   1, false, 1, euler_run},
-        {"RK2", "Runge-Kutta (2nd)",     2, false, 2, rk2_run},
-        {"RK4", "Runge-Kutta (4th)",     4, false, 4, rk4_run},
+        {"EE1", "Explicit Euler (1st)",1, false, 1, euler_run},
+        {"RK2", "Runge-Kutta (2nd)",2, false, 2, rk2_run},
+        {"RK4", "Runge-Kutta (4th)", 4, false, 4, rk4_run},
     }};
 
     /// @brief Looks an integrator up by its key
-    /// @param key Registry key, e.g. "VV4" (case-sensitive, as in the notebook)
+    /// @param key Registry key
     /// @return Returns a pointer to the entry, or nullptr if there is no integrator with that key
     const IntegratorInfo* find_integrator(std::string_view key);
 
     /// @brief Looks an integrator up by its key, throwing if it does not exist
-    /// @param key Registry key, e.g. "VV4"
+    /// @param key Registry key
     /// @throws std::invalid_argument naming the key and listing the available ones
     /// @return Returns the entry
     const IntegratorInfo& get_integrator(std::string_view key);
 
-    /// @brief All keys, separated by ", " (for error messages and --help)
+    /// @brief All keys, separated by ", "
     std::string registry_keys();
 }
 

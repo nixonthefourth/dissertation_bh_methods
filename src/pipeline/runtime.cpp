@@ -1,3 +1,7 @@
+//
+// Created by Mykyta Khomiakov on 04/12/2026.
+//
+
 #include "pipeline/runtime.h++"
 
 #include <algorithm>
@@ -18,8 +22,11 @@
 
 namespace pipeline {
 
-    // ── Building blocks ──────────────────────────────────────────────────────────────────────────
+    // Building blocks
 
+    /// @brief The force routine named in the experiment
+    /// @param cfg config
+    /// @return Returns the force routine runtime
     integrators::Force build_force(const Experiment& cfg) {
         if (cfg.force.method == ForceMethod::direct) {
             return [](double G, Object& bodies, double e) { physics::acc(G, bodies, e); };
@@ -27,14 +34,17 @@ namespace pipeline {
         return physics::acc_bh_theta(cfg.force.theta);
     }
 
+    /// @brief The initial conditions named in the experiment
+    /// @param cfg The configuration
+    /// @details The shared random generator is re-seeded with cfg.seed first. This allows for consistent and more
+    ///          importantly reproducible runs.
     Object build_bodies(const Experiment& cfg) {
         minimal::set_seed(cfg.seed);
         const BodiesConfig& spec = cfg.bodies;
         const double G = cfg.G, e = cfg.softening;
 
         switch (spec.type) {
-            // Explicit list: every body given by its mass, displacement and velocity, optionally moved to
-            // the centre-of-mass frame, so that the system does not drift and P_0 = 0
+            // Explicit list, where every parameter has to be predefined
             case BodiesType::explicit_list: {
                 Object bodies(spec.list.size());
                 for (const BodySpec& b : spec.list) {
@@ -46,7 +56,7 @@ namespace pipeline {
                 return bodies;
             }
 
-            // Plummer sphere (Experiment 2); the default scale length gives E = -1/4 (Henon units)
+            // Plummer sphere
             case BodiesType::plummer: {
                 const double a = spec.a ? *spec.a : procgen::plummer_scale_length(G, spec.M);
                 Object bodies = procgen::init_plummer(spec.N, G, spec.M, a, spec.r_cut);
@@ -63,13 +73,17 @@ namespace pipeline {
         throw ExperimentError("unknown bodies type");
     }
 
-    /// @brief "direct summation" or "Barnes-Hut, theta = 0.5", as in the notebook's printout
+
+    /// @brief "direct summation" or "Barnes-Hut, theta = 0.5" in outputs
+    /// @param force The force routine
     static std::string force_description(const ForceConfig& force) {
         return force.method == ForceMethod::direct ? std::string("direct summation")
                                                    : std::format("Barnes-Hut, theta = {}", force.theta);
     }
 
     /// @brief "A -> B -> C"
+    /// @param schedule Integrators scheduled to run
+    /// @return Returns the schedule
     static std::string schedule_description(const std::vector<std::string>& schedule) {
         std::string s;
         for (const std::string& key : schedule) {
@@ -79,7 +93,8 @@ namespace pipeline {
         return s;
     }
 
-    /// @brief Plot title in the notebook's format; plots.title replaces it
+    /// @brief Plot title
+    /// @param cfg config
     static std::string make_title(const Experiment& cfg) {
         if (cfg.plots.title) {
             return *cfg.plots.title;
@@ -92,8 +107,21 @@ namespace pipeline {
                            tm.n_steps, tm.dt, scheme, force_description(cfg.force));
     }
 
-    // ── Simulation ───────────────────────────────────────────────────────────────────────────────
+    // Simulation
 
+    /// @brief Runs the simulation of an experiment, without writing any file yet
+    /// @param cfg The loaded experiment
+    /// @param os Stream for the printed header, summary and closure report
+    /// @details Order of operations:
+    ///          1. builds the bodies and the force routine, and keeps a copy of the initial state;
+    ///          2. prints a header with everything needed to reproduce the run;
+    ///          3. creates the log with the initial state as row 0;
+    ///          4. for every integrator of the schedule: marks a segment, then advances the bodies frame by
+    ///             frame and logs one row per frame. The time of a row is computed from the frame counter,
+    ///             frame * steps_per_frame * dt, never accumulated;
+    ///          5. prints the runtime, the conservation summary and the closure errors if added.
+    /// @throws ExperimentError if a highlighted body number exceeds N
+    /// @return Returns the result, with csv, meta and plot_dir still empty
     RunResult simulate(const Experiment& cfg, std::ostream& os) {
         const TimeConfig& tm = cfg.time;
         const double G = cfg.G, e = cfg.softening;
@@ -117,7 +145,7 @@ namespace pipeline {
             }
         }
 
-        // Header: everything needed to reproduce the run
+        // Everything needed to reproduce the run
         os << std::format("=== {} ({}) ===\n", cfg.name, cfg.source.empty() ? "<json>" : cfg.source.string());
         if (!cfg.description.empty()) {
             os << cfg.description << '\n';
@@ -157,8 +185,7 @@ namespace pipeline {
         os << std::format("runtime = {:.2f} s\n", res.runtime);
         data_analysis::log_summary(res.log, os);
 
-        // Closure check (Experiment 1): after a whole number of periods every body should be back where it
-        // started, so |r(t_total) - r(0)| measures the accumulated error. Only meaningful for periodic orbits.
+        // Closure check, which checks whether the body is where is started the run
         if (cfg.report.closure) {
             for (std::size_t k = 0; k < N; ++k) {
                 const double err = norm(res.bodies.displacement()[k] - res.initial.displacement()[k]);
@@ -170,10 +197,11 @@ namespace pipeline {
         return res;
     }
 
-    // ── Files ────────────────────────────────────────────────────────────────────────────────────
+    // Files
 
     /// @brief File-name stem for a run without an explicit CSV path: the experiment file's stem, or a
     ///        lower-case version of the experiment name for experiments built in code
+    /// @param cfg configuration file
     static std::string default_stem(const Experiment& cfg) {
         if (!cfg.source.empty()) {
             return cfg.source.stem().string();
@@ -188,7 +216,7 @@ namespace pipeline {
         return stem.empty() ? "experiment" : stem;
     }
 
-    /// @brief target written relative to base (e.g. "x.csv" or "../plots"), or absolute if that is impossible
+    /// @brief target written relative to base or absolute if impossible
     /// @details The meta file names its CSV and plot folder relative to itself, so that a results folder can be
     ///          moved or copied to another machine and plotted there.
     static std::string relative_to(const std::filesystem::path& target, const std::filesystem::path& base) {
@@ -282,11 +310,15 @@ namespace pipeline {
         return meta;
     }
 
+    /// @brief Writes the CSV table, the segments file and the meta file of a finished run
+    /// @param res The result of simulate; its csv, meta and plot_dir are filled in
+    /// @param options Command-line overrides of the output paths
+    /// @param os Stream for the list of written files
     void save_results(RunResult& res, const RunOptions& options, std::ostream& os) {
         const Experiment& cfg = res.config;
 
-        // Paths from the command line are relative to the working directory, paths from the experiment file
-        // relative to the project root
+        // Paths from the command line are relative to the working directory, paths from the experiment file are
+        // relative to the project root here
         if (options.csv) {
             res.csv = std::filesystem::absolute(*options.csv).lexically_normal();
         } else if (cfg.output.csv) {
@@ -316,6 +348,8 @@ namespace pipeline {
         os << std::format("saved: {}\n", res.meta.string());
     }
 
+    /// @brief Starts the Python plotter on a saved run, unless plotting is disabled
+    /// @return Returns true if figures were made, false if plotting is disabled or failed
     bool plot_results(RunResult& res, const RunOptions& options, std::ostream& os) {
         const Experiment& cfg = res.config;
         const bool enabled = options.plot.value_or(cfg.plots.enabled);
@@ -337,6 +371,7 @@ namespace pipeline {
         return res.plotted;
     }
 
+    /// @brief Simulates, saves and plots an experiment
     RunResult run_experiment(const Experiment& cfg, const RunOptions& options, std::ostream& os) {
         RunResult res = simulate(cfg, os);
         save_results(res, options, os);
@@ -344,6 +379,7 @@ namespace pipeline {
         return res;
     }
 
+    /// @brief Loads an experiment file, then simulates, saves and plots it
     RunResult run_experiment(const std::filesystem::path& path, const RunOptions& options, std::ostream& os) {
         return run_experiment(load_experiment(path), options, os);
     }

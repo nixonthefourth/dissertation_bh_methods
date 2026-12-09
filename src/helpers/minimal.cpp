@@ -11,9 +11,6 @@
 
 namespace minimal {
     /// @brief Shared random number generator
-    /// @details A single generator for the whole program (function-local static, created on first use),
-    ///          seeded with default_seed so that every run is reproducible. A random_device seed would
-    ///          give different initial conditions on every run, which breaks the comparisons.
     /// @return Returns a reference to the generator
     std::mt19937_64& rng() {
         static std::mt19937_64 gen(default_seed);
@@ -26,7 +23,7 @@ namespace minimal {
         rng().seed(seed);
     }
 
-    /// @brief Uniform random number in [0, 1), the equivalent of rnd.random()
+    /// @brief Uniform random number from 0 to 1
     /// @return Returns the random number
     double random_uniform() {
         std::uniform_real_distribution<double> distribution(0.0, 1.0);
@@ -46,8 +43,6 @@ namespace minimal {
 
     /// @brief Independent copy of a system, so that every run starts from identical conditions
     /// @param bodies The system of stellar bodies
-    /// @details Matches the notebook, where Body(m, r, v) starts with a = 0: masses, displacements and
-    ///          velocities are copied, and the accelerations are reset to zero.
     /// @return Returns the copied system
     Object copy_bodies(const Object& bodies) {
         Object copy = bodies;
@@ -55,12 +50,12 @@ namespace minimal {
         return copy;
     }
 
-    /// @brief Moves a system to its centre-of-mass frame (in place)
+    /// @brief Moves a system to its centre-of-mass frame
     /// @param bodies The system of stellar bodies
     /// @param M Total mass of the system. Defaults to the sum of the masses; the generators pass the
     ///          nominal total mass instead, which differs from the sum only by rounding.
-    /// @details Subtracts the mass-weighted mean displacement and velocity, so that the system does not
-    ///          drift and its total linear momentum is zero (up to rounding).
+    /// @details Subtracts the mass-weighted mean displacement and velocity, so that the system doesn't
+    ///          drift and its total linear momentum is effectively zero.
     void to_com_frame(Object& bodies, std::optional<double> M) {
         const double M_tot = M.value_or(bodies.total_mass());
         if (M_tot == 0.0) {
@@ -99,7 +94,7 @@ namespace minimal {
     /// @brief Gets a vector perpendicular to v
     /// @param v Input vector
     /// @details (-y, x, 0) is perpendicular to (x, y, z); if v lies on the z axis, (0, 1, 0) is used.
-    ///          The result is NOT normalised.
+    ///          The result is not normalised just yet.
     /// @return Returns the perpendicular vector
     Vec3 get_perpendicular(const Vec3& v) {
         if (v.x != 0.0 || v.y != 0.0) {

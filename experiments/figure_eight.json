@@ -1,5 +1,5 @@
 {
-  "_comment": "Experiment 1 as a JSON experiment: the three-body figure-eight choreography (Moore, 1993; Chenciner & Montgomery, 2000) with Simo's initial conditions in natural units G = m = 1.",
+  "_comment": "The three-body figure-eight choreography (Moore, 1993; Chenciner & Montgomery, 2000) with Simo's initial conditions in natural units G = m = 1.",
   "name": "Three-body figure-eight",
   "description": "Validation of VV4 on a periodic orbit with a known exact answer.",
   "seed": 256,

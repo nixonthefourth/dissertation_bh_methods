@@ -8,21 +8,22 @@
 
 namespace integrators {
 
-    /// @brief One second-order Velocity Verlet step in kick-drift-kick form
-    /// @param bodies The system of stellar bodies; on entry ax, ay, az must hold a(r_n)
+    /// @brief Second-order Velocity Verlet step
+    /// @param bodies the bodies
     /// @param G Constant of gravitational attraction
     /// @param e Softening factor
-    /// @param h Step size (may be negative)
+    /// @param h Step size
     /// @param force Force routine, see Force
     void vv_step(Object& bodies, double G, double e, double h, const Force& force) {
-        soa::axpy(bodies.velocity(), 0.5 * h, bodies.acceleration());       // kick:  v += h/2 a_n
-        soa::axpy(bodies.displacement(), h, bodies.velocity());             // drift: r += h v_{n+1/2}
+        soa::axpy(bodies.velocity(), 0.5 * h, bodies.acceleration());
+        soa::axpy(bodies.displacement(), h, bodies.velocity());
         force(G, bodies, e);    // a_{n+1} into ax, ay, az
-        soa::axpy(bodies.velocity(), 0.5 * h, bodies.acceleration());       // kick:  v += h/2 a_{n+1}
+        soa::axpy(bodies.velocity(), 0.5 * h, bodies.acceleration());
     }
 
-    /// @brief One fourth-order Velocity Verlet step (Yoshida composition)
-    /// @param bodies The system of stellar bodies; on entry ax, ay, az must hold a(r_n)
+
+    /// @brief One fourth-order Velocity Verlet step in Yoshida Composition
+    /// @param bodies The bodies
     /// @param G Constant of gravitational attraction
     /// @param e Softening factor
     /// @param h Step size
@@ -33,13 +34,13 @@ namespace integrators {
         vv_step(bodies, G, e, yoshida::w1 * h, force);
     }
 
-    /// @brief Advances a system by a number of fourth-order Velocity Verlet steps
-    /// @param bodies The system of stellar bodies (advanced in place)
+    /// @brief Advances a system using VV4 steps
+    /// @param bodies Bodies with all of their parameters
     /// @param G Constant of gravitational attraction
     /// @param e Softening factor
     /// @param h Step size
     /// @param steps Number of steps
-    /// @param force Force routine, see Force
+    /// @param force Force routine
     void vv4_run(Object& bodies, double G, double e, double h, std::size_t steps, const Force& force) {
         if (!force) {
             throw std::invalid_argument("vv4_run: no force routine given");

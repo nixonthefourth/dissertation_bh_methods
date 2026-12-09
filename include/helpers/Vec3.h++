@@ -9,10 +9,7 @@
 #include <ostream>
 #include <stdexcept>
 
-/// @brief Three-dimensional vector of doubles
-/// @details Holds the x (horizontal), y (vertical) and z (depth) components. Used for displacement,
-///          velocity and acceleration, so that the same code works for planar (z = 0) and fully
-///          three-dimensional problems.
+/// @brief Three-dimensional datatype
 struct Vec3 {
     // Definition
     double x, y, z;
@@ -120,31 +117,31 @@ struct Vec3 {
         return {v.x * scalar, v.y * scalar, v.z * scalar};
     }
 
-    /// @brief Stream output for Vec3, e.g. std::cout << position.
+    /// @brief Stream output for Vec3
     /// @return Returns the stream with the vector written as (x, y, z)
     friend std::ostream& operator<<(std::ostream& os, const Vec3& v) {
         return os << "(" << v.x << ", " << v.y << ", " << v.z << ")";
     }
 };
 
-/// @brief Dot product a . b (equivalent of np.dot)
+/// @brief Dot product a . b
 constexpr double dot(const Vec3& a, const Vec3& b) {
     return a.x * b.x + a.y * b.y + a.z * b.z;
 }
 
-/// @brief Cross product a x b (equivalent of np.cross)
+/// @brief Cross product a x b
 constexpr Vec3 cross(const Vec3& a, const Vec3& b) {
     return {a.y * b.z - a.z * b.y,
             a.z * b.x - a.x * b.z,
             a.x * b.y - a.y * b.x};
 }
 
-/// @brief Squared Euclidean length |v|^2 (no square root, cheaper when only comparing lengths)
+/// @brief Squared Euclidean length
 constexpr double norm_sq(const Vec3& v) {
     return dot(v, v);
 }
 
-/// @brief Euclidean length |v| (equivalent of np.linalg.norm)
+/// @brief Euclidean length
 inline double norm(const Vec3& v) {
     return std::sqrt(norm_sq(v));
 }
